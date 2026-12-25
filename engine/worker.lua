@@ -1,0 +1,1429 @@
+-- Persistent headless JSON-RPC worker for PathOfBuilding-PoE2.
+-- Protocol: strict NDJSON (one JSON object per line) over stdin/stdout.
+-- All PoB/Lua diagnostics are redirected to stderr so stdout only carries protocol JSON.
+
+local protoOut = io.stdout
+
+local function writeStderr(msg)
+	io.stderr:write(tostring(msg) .. "\n")
+	io.stderr:flush()
+end
+
+local function redirectedPrint(...)
+	local n = select("#", ...)
+	local parts = {}
+	for i = 1, n do
+		parts[i] = tostring(select(i, ...))
+	end
+	writeStderr(table.concat(parts, "\t"))
+end
+
+local function redirectedConPrintf(fmt, ...)
+	local ok, msg = pcall(string.format, tostring(fmt), ...)
+	writeStderr(ok and msg or tostring(fmt))
+end
+
+-- Redirect stdout noise before loading HeadlessWrapper.lua
+print = redirectedPrint
+ConPrintf = redirectedConPrintf
+io.write = function(...)
+	return io.stderr:write(...)
+end
+
+local dkjson = require("dkjson")
+
+dofile("HeadlessWrapper.lua")
+
+-- Re-apply overrides in case Launch.lua / HeadlessWrapper.lua reassigned globals
+print = redirectedPrint
+ConPrintf = redirectedConPrintf
+if type(ConPrintTable) == "function" then
+	ConPrintTable = function(tbl, noRecurse)
+		writeStderr("[ConPrintTable] " .. tostring(tbl))
+	end
+end
+
+local BuildExportPoE2 = require("Modules.BuildExportPoE2")
+
+-- JSON helpers
+local ARRAY_META = { __jsontype = "array" }
+local OBJECT_META = { __jsontype = "object" }
+
+local function arr(t)
+	return setmetatable(t or {}, ARRAY_META)
+end
+
+local function obj(t)
+	return setmetatable(t or {}, OBJECT_META)
+end
+
+local function sendJSON(payload)
+	local encoded, err = dkjson.encode(payload, { indent = false })
+	if not encoded then
+		local fallback = dkjson.encode({
+			id = payload.id,
+			ok = false,
+			error = "JSON encode failed: " .. tostring(err),
+		}, { indent = false })
+		protoOut:write(fallback .. "\n")
+	else
+		protoOut:write(encoded .. "\n")
+	end
+	protoOut:flush()
+end
+
+local function safeNum(v)
+	if type(v) ~= "number" then
+		return 0
+	end
+	if v ~= v or v == math.huge or v == -math.huge then
+		return 0
+	end
+	return v
+end
+
+local function stripColorCodes(s)
+	if s == nil then
+		return ""
+	end
+	local out = tostring(s)
+	-- PoB hex color codes are ^xRRGGBB (6 hex digits; some upstream patterns match 7)
+	out = out:gsub("%^x%x%x%x%x%x%x%x", "")
+	out = out:gsub("%^x%x%x%x%x%x", "")
+	out = out:gsub("%^[0-9]", "")
+	out = out:gsub("^%s+", ""):gsub("%s+$", "")
+	return out
+end
+
+local function stripPoE2Markup(s)
+	if s == nil then
+		return ""
+	end
+	local out = tostring(s):gsub("\r\n", "\n"):gsub("\r", "\n")
+	-- Repeatedly strip tags like <bold>{...}, <rgb(r,g,b)>{...}, <b>{...}
+	for _ = 1, 8 do
+		local nextOut = out:gsub("<[^<>{}]*>{([^{}]*)}", "%1")
+		if nextOut == out then
+			break
+		end
+		out = nextOut
+	end
+	out = out:gsub("<[^<>{}]*>{", ""):gsub("[{}]", "")
+	return out
+end
+
+local function recalc()
+	if build then
+		build.buildFlag = true
+	end
+	runCallback("OnFrame")
+end
+
+local function exportXml()
+	if not build then
+		return ""
+	end
+	local xml = build:SaveDB("worker.xml")
+	return type(xml) == "string" and xml or ""
+end
+
+local function getTreeVersion()
+	if build and build.spec and build.spec.treeVersion then
+		return tostring(build.spec.treeVersion)
+	end
+	if latestTreeVersion then
+		return tostring(latestTreeVersion)
+	end
+	return ""
+end
+
+local function setCharacterLevel(level)
+	local lvl = math.max(1, math.min(100, math.floor(tonumber(level) or 1)))
+	build.characterLevel = lvl
+	build.characterLevelAutoMode = false
+	if build.controls and build.controls.characterLevel and build.controls.characterLevel.SetText then
+		build.controls.characterLevel:SetText(tostring(lvl))
+	end
+	if build.configTab and build.configTab.UpdateLevel then
+		build.configTab:UpdateLevel()
+	end
+	return lvl
+end
+
+local function extractStats()
+	local o = (build and build.calcsTab and build.calcsTab.mainOutput) or {}
+	return {
+		-- Offence
+		totalDPS = safeNum(o.TotalDPS),
+		combinedDPS = safeNum(o.CombinedDPS),
+		fullDPS = safeNum(o.FullDPS),
+		averageDamage = safeNum(o.AverageDamage),
+		speed = safeNum(o.Speed),
+		critChance = safeNum(o.CritChance),
+		critMultiplier = safeNum(o.CritMultiplier),
+		hitChance = safeNum(o.HitChance),
+		bleedDPS = safeNum(o.BleedDPS),
+		igniteDPS = safeNum(o.IgniteDPS),
+		poisonDPS = safeNum(o.PoisonDPS),
+		-- Pools
+		life = safeNum(o.Life),
+		lifeUnreserved = safeNum(o.LifeUnreserved),
+		mana = safeNum(o.Mana),
+		manaUnreserved = safeNum(o.ManaUnreserved),
+		spirit = safeNum(o.Spirit),
+		spiritUnreserved = safeNum(o.SpiritUnreserved),
+		energyShield = safeNum(o.EnergyShield),
+		-- Attributes
+		str = safeNum(o.Str),
+		dex = safeNum(o.Dex),
+		int = safeNum(o.Int),
+		-- Defences
+		armour = safeNum(o.Armour),
+		evasion = safeNum(o.Evasion),
+		blockChance = safeNum(o.BlockChance),
+		physicalDamageReduction = safeNum(o.PhysicalDamageReduction),
+		fireResist = safeNum(o.FireResist),
+		coldResist = safeNum(o.ColdResist),
+		lightningResist = safeNum(o.LightningResist),
+		chaosResist = safeNum(o.ChaosResist),
+		totalEHP = safeNum(o.TotalEHP),
+		physicalMaxHit = safeNum(o.PhysicalMaximumHitTaken),
+		fireMaxHit = safeNum(o.FireMaximumHitTaken),
+		coldMaxHit = safeNum(o.ColdMaximumHitTaken),
+		lightningMaxHit = safeNum(o.LightningMaximumHitTaken),
+		chaosMaxHit = safeNum(o.ChaosMaximumHitTaken),
+	}
+end
+
+local function computeDelta(before, after)
+	return {
+		combinedDPS = safeNum(after.combinedDPS - before.combinedDPS),
+		totalDPS = safeNum(after.totalDPS - before.totalDPS),
+		life = safeNum(after.life - before.life),
+		energyShield = safeNum(after.energyShield - before.energyShield),
+		mana = safeNum(after.mana - before.mana),
+		spirit = safeNum(after.spirit - before.spirit),
+		armour = safeNum(after.armour - before.armour),
+		evasion = safeNum(after.evasion - before.evasion),
+		fireResist = safeNum(after.fireResist - before.fireResist),
+		coldResist = safeNum(after.coldResist - before.coldResist),
+		lightningResist = safeNum(after.lightningResist - before.lightningResist),
+		chaosResist = safeNum(after.chaosResist - before.chaosResist),
+		totalEHP = safeNum(after.totalEHP - before.totalEHP),
+	}
+end
+
+local VALID_RARITIES = {
+	NORMAL = "NORMAL",
+	MAGIC = "MAGIC",
+	RARE = "RARE",
+	UNIQUE = "UNIQUE",
+	RELIC = "RELIC",
+}
+
+local function extractModLines(modLines)
+	local out = {}
+	if type(modLines) ~= "table" then
+		return arr(out)
+	end
+	for _, modLine in ipairs(modLines) do
+		local line
+		if type(modLine) == "table" then
+			if itemLib and type(itemLib.formatModLine) == "function" and modLine.line then
+				local ok, formatted = pcall(itemLib.formatModLine, modLine, nil, true)
+				if ok and type(formatted) == "string" and formatted ~= "" then
+					line = formatted
+				end
+			end
+			if not line or line == "" then
+				line = modLine.line
+			end
+		elseif type(modLine) == "string" then
+			line = modLine
+		end
+		if line then
+			local cleaned = stripColorCodes(line)
+			if cleaned ~= "" then
+				out[#out + 1] = cleaned
+			end
+		end
+	end
+	return arr(out)
+end
+
+local function extractItem(item, slotName)
+	local rarityRaw = tostring(item.rarity or ""):upper()
+	local info = {
+		id = safeNum(item.id),
+		name = stripColorCodes(item.name or item.baseName or "Unknown Item"),
+		baseName = stripColorCodes(item.baseName or ""),
+		type = stripColorCodes(item.type or (item.base and item.base.type) or ""),
+		rarity = VALID_RARITIES[rarityRaw] or "UNKNOWN",
+		raw = tostring(item.raw or ""),
+		implicitMods = extractModLines(item.implicitModLines),
+		explicitMods = extractModLines(item.explicitModLines),
+		enchantMods = extractModLines(item.enchantModLines),
+		runeMods = extractModLines(item.runeModLines),
+		corrupted = item.corrupted == true,
+	}
+	if slotName and slotName ~= "" then
+		info.slot = tostring(slotName)
+	end
+	if type(item.itemLevel) == "number" then
+		info.itemLevel = safeNum(item.itemLevel)
+	end
+	if type(item.quality) == "number" then
+		info.quality = safeNum(item.quality)
+	end
+	return info
+end
+
+local function resolveGemColor(gemData, grantedEffect)
+	if grantedEffect then
+		if grantedEffect.color == 1 then
+			return "red"
+		elseif grantedEffect.color == 2 then
+			return "green"
+		elseif grantedEffect.color == 3 then
+			return "blue"
+		end
+	end
+	if gemData then
+		local r = tonumber(gemData.reqStr) or 0
+		local g = tonumber(gemData.reqDex) or 0
+		local b = tonumber(gemData.reqInt) or 0
+		if r > g and r > b and r > 0 then
+			return "red"
+		elseif g > r and g > b and g > 0 then
+			return "green"
+		elseif b > r and b > g and b > 0 then
+			return "blue"
+		end
+	end
+	return "white"
+end
+
+local function extractGemTags(gemData, grantedEffect)
+	local tags = {}
+	local seen = {}
+	local source = (gemData and gemData.tags) or (grantedEffect and grantedEffect.skillTypes)
+	if type(gemData) == "table" and type(gemData.tags) == "table" then
+		for k, v in pairs(gemData.tags) do
+			if v == true and type(k) == "string" and k ~= "grants_active_skill" and not seen[k] then
+				seen[k] = true
+				tags[#tags + 1] = k
+			end
+		end
+	end
+	if #tags == 0 and type(gemData) == "table" and type(gemData.tagString) == "string" and gemData.tagString ~= "" then
+		for part in gemData.tagString:gmatch("[^,]+") do
+			local trimmed = part:gsub("^%s+", ""):gsub("%s+$", "")
+			if trimmed ~= "" and not seen[trimmed] then
+				seen[trimmed] = true
+				tags[#tags + 1] = trimmed
+			end
+		end
+	end
+	if #tags == 0 and type(gemData) == "table" and type(gemData.gemType) == "string" and gemData.gemType ~= "" then
+		tags[#tags + 1] = gemData.gemType
+	end
+	table.sort(tags)
+	return arr(tags)
+end
+
+local function extractSkillGroups()
+	local groups = {}
+	local socketGroupList = (build and build.skillsTab and build.skillsTab.socketGroupList) or {}
+	for gi, group in ipairs(socketGroupList) do
+		local gems = {}
+		for gemIdx, gem in ipairs(group.gemList or {}) do
+			local gemData = gem.gemData
+			local grantedEffect = gem.grantedEffect or (gemData and gemData.grantedEffect)
+			local isSupport = false
+			if grantedEffect and grantedEffect.support then
+				isSupport = true
+			end
+			local name = stripColorCodes(
+				gem.nameSpec
+				or (gemData and gemData.name)
+				or (grantedEffect and grantedEffect.name)
+				or "Unknown Gem"
+			)
+			local gemInfo = {
+				index = gemIdx,
+				name = name,
+				level = safeNum(gem.level),
+				quality = safeNum(gem.quality),
+				enabled = gem.enabled ~= false,
+				isSupport = isSupport,
+				color = resolveGemColor(gemData, grantedEffect),
+				tags = extractGemTags(gemData, grantedEffect),
+			}
+			if gem.gemId and gem.gemId ~= "" then
+				gemInfo.gemId = tostring(gem.gemId)
+			elseif gemData and gemData.id then
+				gemInfo.gemId = tostring(gemData.id)
+			end
+			if gem.skillId and gem.skillId ~= "" then
+				gemInfo.skillId = tostring(gem.skillId)
+			elseif gemData and gemData.grantedEffectId then
+				gemInfo.skillId = tostring(gemData.grantedEffectId)
+			end
+			if grantedEffect and type(grantedEffect.description) == "string" and grantedEffect.description ~= "" then
+				gemInfo.description = stripColorCodes(grantedEffect.description)
+			end
+			local statText = {}
+			if grantedEffect and type(grantedEffect.statDescriptionList) == "table" then
+				for _, line in ipairs(grantedEffect.statDescriptionList) do
+					if type(line) == "string" then
+						local cleaned = stripColorCodes(line)
+						if cleaned ~= "" then
+							statText[#statText + 1] = cleaned
+						end
+					end
+				end
+			end
+			if #statText > 0 then
+				gemInfo.statText = arr(statText)
+			end
+			gems[#gems + 1] = gemInfo
+		end
+
+		local label = stripColorCodes(group.displayLabel or group.label or "")
+		if label == "" and gems[1] then
+			label = gems[1].name
+		end
+		local gInfo = {
+			index = gi,
+			label = label,
+			enabled = group.enabled ~= false,
+			includeInFullDPS = group.includeInFullDPS == true,
+			mainActiveSkill = safeNum(group.mainActiveSkill) > 0 and safeNum(group.mainActiveSkill) or 1,
+			gems = arr(gems),
+		}
+		if group.slot and group.slot ~= "" then
+			gInfo.slot = tostring(group.slot)
+		end
+		groups[#groups + 1] = gInfo
+	end
+	return arr(groups)
+end
+
+local function extractAllocatedNodeIds()
+	local ids = {}
+	if build and build.spec and type(build.spec.allocNodes) == "table" then
+		for nodeId, _ in pairs(build.spec.allocNodes) do
+			if type(nodeId) == "number" then
+				ids[#ids + 1] = nodeId
+			end
+		end
+	end
+	table.sort(ids)
+	return arr(ids)
+end
+
+local function extractEquipment()
+	local equippedItems = {}
+	local slotByItemId = {}
+	local itemsTab = build and build.itemsTab
+	if itemsTab and type(itemsTab.slots) == "table" and type(itemsTab.items) == "table" then
+		local slotNames = {}
+		for slotName, _ in pairs(itemsTab.slots) do
+			slotNames[#slotNames + 1] = slotName
+		end
+		table.sort(slotNames)
+		for _, slotName in ipairs(slotNames) do
+			local slot = itemsTab.slots[slotName]
+			if slot and slot.selItemId and slot.selItemId ~= 0 then
+				local item = itemsTab.items[slot.selItemId]
+				if item then
+					equippedItems[slotName] = extractItem(item, slotName)
+					if not slotByItemId[item.id] then
+						slotByItemId[item.id] = slotName
+					end
+				end
+			end
+		end
+	end
+
+	local itemPool = {}
+	if itemsTab and type(itemsTab.items) == "table" then
+		local seen = {}
+		for _, itemId in ipairs(itemsTab.itemOrderList or {}) do
+			local item = itemsTab.items[itemId]
+			if item and not seen[itemId] then
+				seen[itemId] = true
+				itemPool[#itemPool + 1] = extractItem(item, slotByItemId[itemId])
+			end
+		end
+		local extraIds = {}
+		for itemId, item in pairs(itemsTab.items) do
+			if type(itemId) == "number" and item and not seen[itemId] then
+				extraIds[#extraIds + 1] = itemId
+			end
+		end
+		table.sort(extraIds)
+		for _, itemId in ipairs(extraIds) do
+			itemPool[#itemPool + 1] = extractItem(itemsTab.items[itemId], slotByItemId[itemId])
+		end
+	end
+
+	return obj(equippedItems), arr(itemPool)
+end
+
+local function extractState(includeXml)
+	local equippedItems, itemPool = extractEquipment()
+	local spec = build and build.spec
+	local state = {
+		buildName = stripColorCodes((build and build.buildName) or ""),
+		className = stripColorCodes((spec and spec.curClassName) or ""),
+		ascendClassName = stripColorCodes((spec and spec.curAscendClassName) or "None"),
+		classId = safeNum(spec and spec.curClassId),
+		ascendClassId = safeNum(spec and spec.curAscendClassId),
+		level = math.max(1, safeNum(build and build.characterLevel)),
+		treeVersion = getTreeVersion(),
+		mainSocketGroup = math.max(1, safeNum(build and build.mainSocketGroup)),
+		allocatedNodeIds = extractAllocatedNodeIds(),
+		stats = extractStats(),
+		skillGroups = extractSkillGroups(),
+		equippedItems = equippedItems,
+		itemPool = itemPool,
+	}
+	if includeXml then
+		state.xml = exportXml()
+	end
+	return state
+end
+
+local function findEquippedSlotForItemId(itemId)
+	local itemsTab = build and build.itemsTab
+	if not itemsTab or not itemsTab.slots then
+		return ""
+	end
+	-- Prefer primary non-swap slots deterministically
+	local slotNames = {}
+	for slotName, slot in pairs(itemsTab.slots) do
+		if slot and slot.selItemId == itemId then
+			slotNames[#slotNames + 1] = slotName
+		end
+	end
+	table.sort(slotNames)
+	return slotNames[1] or ""
+end
+
+local function normalizePasteTextForPoB(pasteText)
+	local lines = {}
+	for line in tostring(pasteText or ""):gmatch("([^\r\n]+)") do
+		local trimmed = line:gsub("^%s+", ""):gsub("%s+$", "")
+		if trimmed ~= "" then
+			if trimmed:match("^Label:%s*") or trimmed:match("^Slot:%s*") or trimmed:match("^Weapon Set:%s*") then
+				lines[#lines + 1] = trimmed
+			elseif trimmed:match("^skillId:%w+%s+.+%s+%d+/%d+%s+%u*%s*[%d%.]+") then
+				lines[#lines + 1] = trimmed
+			elseif trimmed:match("^.+%s+%d+/%d+%s+%u*%s*[%d%.]+") then
+				lines[#lines + 1] = trimmed
+			elseif trimmed:match("^.+%s+%d+/%d+$") then
+				lines[#lines + 1] = trimmed .. " 1"
+			elseif trimmed:match("^.+%s+%d+/%d+%s+%u+$") then
+				lines[#lines + 1] = trimmed .. " 1"
+			else
+				lines[#lines + 1] = trimmed .. " 20/0 1"
+			end
+		end
+	end
+	return table.concat(lines, "\n")
+end
+
+-- Build reverse map from PoE2 .build inventory_id:slot_x -> PoB slotName
+local function buildReverseSlotMap()
+	local map = {}
+	if data and type(data.buildFileInventorySlotMap) == "table" then
+		for pobSlotName, mapping in pairs(data.buildFileInventorySlotMap) do
+			if type(mapping) == "table" and mapping.id then
+				local key = tostring(mapping.id) .. ":" .. tostring(mapping.slot_x or 0)
+				map[key] = pobSlotName
+			end
+		end
+	end
+	return map
+end
+
+local function tryImportBuildFileItem(slotName, additionalText)
+	if type(additionalText) ~= "string" or additionalText == "" then
+		return false, "empty additional_text"
+	end
+	local plain = stripPoE2Markup(additionalText)
+	local lines = {}
+	for line in plain:gmatch("([^\n]+)") do
+		local trimmed = line:gsub("^%s+", ""):gsub("%s+$", "")
+		if trimmed ~= "" then
+			lines[#lines + 1] = trimmed
+		end
+	end
+	if #lines == 0 then
+		return false, "no text lines after stripping markup"
+	end
+
+	local candidate
+	if lines[1]:match("^Rarity:") or lines[1]:match("^Item Class:") then
+		candidate = table.concat(lines, "\n")
+	else
+		candidate = "Rarity: RARE\n" .. table.concat(lines, "\n")
+	end
+
+	local ok = pcall(function()
+		build.itemsTab:CreateDisplayItemFromRaw(candidate)
+	end)
+	if not ok or not build.itemsTab.displayItem or not build.itemsTab.displayItem.base then
+		if build.itemsTab.SetDisplayItem then
+			pcall(function() build.itemsTab:SetDisplayItem() end)
+		end
+		return false, "could not parse item base"
+	end
+
+	local newItem = build.itemsTab.displayItem
+	build.itemsTab:AddDisplayItem(true)
+	local slot = build.itemsTab.slots[slotName]
+	if slot then
+		slot:SetSelItemId(newItem.id)
+		build.itemsTab:PopulateSlots()
+		build.itemsTab:AddUndoState()
+		build.buildFlag = true
+	end
+	return true
+end
+
+-- Command cache for tree data keyed by treeVersion
+local treeDataCache = {}
+
+local function mapTreeNodeType(node)
+	if node.type == "OnlyImage" then
+		return nil
+	elseif node.type == "ClassStart" then
+		return "classStart", false
+	elseif node.type == "AscendClassStart" then
+		return "classStart", true
+	elseif node.type == "Keystone" then
+		return "keystone", false
+	elseif node.type == "Notable" then
+		return "notable", false
+	elseif node.type == "Socket" then
+		return "jewel", false
+	elseif node.type == "Mastery" then
+		return "mastery", false
+	elseif node.ascendancyName and node.ascendancyName ~= "" then
+		return "ascendancy", false
+	else
+		return "normal", false
+	end
+end
+
+local function buildTreeData()
+	local spec = build and build.spec
+	local tree = spec and spec.tree
+	if not tree or not tree.nodes then
+		error("Passive tree is not loaded")
+	end
+	local version = getTreeVersion()
+	if treeDataCache[version] then
+		return treeDataCache[version]
+	end
+
+	local included = {}
+	for id, node in pairs(tree.nodes) do
+		if type(id) == "number" and type(node) == "table" and node.x and node.y then
+			local nodeType = mapTreeNodeType(node)
+			if nodeType then
+				included[id] = true
+			end
+		end
+	end
+
+	local minX, maxX = math.huge, -math.huge
+	local minY, maxY = math.huge, -math.huge
+	local nodeList = {}
+	for id, _ in pairs(included) do
+		local node = tree.nodes[id]
+		local nodeType, isAscStart = mapTreeNodeType(node)
+		local x = safeNum(node.x)
+		local y = safeNum(node.y)
+		if x < minX then minX = x end
+		if x > maxX then maxX = x end
+		if y < minY then minY = y end
+		if y > maxY then maxY = y end
+
+		local stats = {}
+		local srcStats = node.sd or node.stats
+		if type(srcStats) == "table" then
+			for _, line in ipairs(srcStats) do
+				if type(line) == "string" then
+					local cleaned = stripColorCodes(line)
+					if cleaned ~= "" then
+						stats[#stats + 1] = cleaned
+					end
+				end
+			end
+		end
+
+		local connections = {}
+		local seenConn = {}
+		local rawConns = node.linkedId
+		if type(rawConns) == "table" then
+			for _, cid in ipairs(rawConns) do
+				local numId = tonumber(cid)
+				if numId and included[numId] and numId ~= id and not seenConn[numId] then
+					seenConn[numId] = true
+					connections[#connections + 1] = numId
+				end
+			end
+		elseif type(node.linked) == "table" then
+			for _, other in ipairs(node.linked) do
+				local numId = type(other) == "table" and tonumber(other.id) or nil
+				if numId and included[numId] and numId ~= id and not seenConn[numId] then
+					seenConn[numId] = true
+					connections[#connections + 1] = numId
+				end
+			end
+		end
+		table.sort(connections)
+
+		local entry = {
+			id = id,
+			name = stripColorCodes(node.name or ""),
+			x = x,
+			y = y,
+			type = nodeType,
+			stats = arr(stats),
+			connections = arr(connections),
+		}
+		if node.stringId and node.stringId ~= "" then
+			entry.stringId = tostring(node.stringId)
+		end
+		if node.ascendancyName and node.ascendancyName ~= "" then
+			entry.ascendancyName = tostring(node.ascendancyName)
+		end
+		if isAscStart then
+			entry.isAscendancyStart = true
+		end
+		if node.icon and node.icon ~= "" then
+			entry.icon = tostring(node.icon)
+		end
+		nodeList[#nodeList + 1] = entry
+	end
+	table.sort(nodeList, function(a, b) return a.id < b.id end)
+
+	local classes = {}
+	if type(tree.classes) == "table" then
+		local classIds = {}
+		for cid, c in pairs(tree.classes) do
+			if type(cid) == "number" and type(c) == "table" then
+				classIds[#classIds + 1] = cid
+			end
+		end
+		table.sort(classIds)
+		for _, cid in ipairs(classIds) do
+			local c = tree.classes[cid]
+			local ascendancies = {}
+			if type(c.classes) == "table" then
+				local ascIds = {}
+				for aid, a in pairs(c.classes) do
+					if type(aid) == "number" and aid > 0 and type(a) == "table" then
+						ascIds[#ascIds + 1] = aid
+					end
+				end
+				table.sort(ascIds)
+				for _, aid in ipairs(ascIds) do
+					local a = c.classes[aid]
+					local ascEntry = {
+						id = aid,
+						name = tostring(a.name or a.id or ""),
+					}
+					if a.internalId and a.internalId ~= "" then
+						ascEntry.internalId = tostring(a.internalId)
+					end
+					ascendancies[#ascendancies + 1] = ascEntry
+				end
+			end
+			local cEntry = {
+				id = cid,
+				name = tostring(c.name or ""),
+				ascendancies = arr(ascendancies),
+			}
+			if type(c.startNodeId) == "number" then
+				cEntry.startNodeId = c.startNodeId
+			end
+			classes[#classes + 1] = cEntry
+		end
+	end
+
+	local result = {
+		version = version,
+		minX = safeNum(tree.min_x ~= nil and tree.min_x or minX),
+		maxX = safeNum(tree.max_x ~= nil and tree.max_x or maxX),
+		minY = safeNum(tree.min_y ~= nil and tree.min_y or minY),
+		maxY = safeNum(tree.max_y ~= nil and tree.max_y or maxY),
+		classes = arr(classes),
+		nodes = arr(nodeList),
+	}
+	treeDataCache[version] = result
+	return result
+end
+
+-- Command handlers
+local handlers = {}
+
+handlers.ping = function()
+	return {
+		pong = true,
+		treeVersion = getTreeVersion(),
+	}
+end
+
+handlers.new_build = function(params)
+	params = params or {}
+	newBuild()
+	if params.name and params.name ~= "" then
+		build.buildName = tostring(params.name)
+	end
+	if params.classId ~= nil then
+		local cid = tonumber(params.classId)
+		if cid and build.spec and build.spec.tree and build.spec.tree.classes and build.spec.tree.classes[cid] then
+			build.spec:SelectClass(cid)
+		end
+	end
+	if params.ascendClassId ~= nil then
+		local aid = tonumber(params.ascendClassId)
+		if aid and build.spec and build.spec.curClass and build.spec.curClass.classes and build.spec.curClass.classes[aid] then
+			build.spec:SelectAscendClass(aid)
+		end
+	end
+	if params.level ~= nil then
+		setCharacterLevel(params.level)
+	end
+	recalc()
+	return {
+		state = extractState(false),
+		xml = exportXml(),
+	}
+end
+
+handlers.load_xml = function(params)
+	if not params or type(params.xml) ~= "string" or params.xml == "" then
+		error("xml is required")
+	end
+	loadBuildFromXML(params.xml, params.name)
+	if params.name and params.name ~= "" then
+		build.buildName = tostring(params.name)
+	end
+	recalc()
+	return {
+		state = extractState(false),
+		xml = exportXml(),
+	}
+end
+
+handlers.import_character_json = function(params)
+	if not params or type(params.json) ~= "string" or params.json == "" then
+		error("json is required")
+	end
+	local decoded, _, err = dkjson.decode(params.json)
+	if type(decoded) ~= "table" then
+		error("Invalid character JSON: " .. tostring(err or "not a JSON object"))
+	end
+	local charData = (type(decoded.character) == "table") and decoded.character or decoded
+
+	-- Default missing sub-tables so PoB ImportTab doesn't error on partial API payloads
+	charData.equipment = type(charData.equipment) == "table" and charData.equipment or {}
+	charData.skills = type(charData.skills) == "table" and charData.skills or {}
+	charData.jewels = type(charData.jewels) == "table" and charData.jewels or {}
+	charData.passives = type(charData.passives) == "table" and charData.passives or {}
+	charData.passives.hashes = type(charData.passives.hashes) == "table" and charData.passives.hashes or {}
+	charData.passives.specialisations = type(charData.passives.specialisations) == "table" and charData.passives.specialisations or {}
+	charData.passives.skill_overrides = type(charData.passives.skill_overrides) == "table" and charData.passives.skill_overrides or {}
+	charData.passives.jewel_data = type(charData.passives.jewel_data) == "table" and charData.passives.jewel_data or {}
+	charData.passives.quest_stats = type(charData.passives.quest_stats) == "table" and charData.passives.quest_stats or {}
+	charData.level = tonumber(charData.level) or 1
+	charData.name = charData.name or params.name or "Imported Character"
+	charData.league = charData.league or ""
+
+	newBuild()
+	if build.importTab and build.importTab.controls then
+		if build.importTab.controls.charImportItemsClearItems then
+			build.importTab.controls.charImportItemsClearItems.state = true
+		end
+		if build.importTab.controls.charImportItemsClearSkills then
+			build.importTab.controls.charImportItemsClearSkills.state = true
+		end
+		if build.importTab.controls.charImportTreeClearJewels then
+			build.importTab.controls.charImportTreeClearJewels.state = true
+		end
+	end
+
+	build.importTab:ImportItemsAndSkills(charData)
+	build.importTab:ImportPassiveTreeAndJewels(charData)
+
+	build.buildName = (params.name and params.name ~= "") and tostring(params.name) or tostring(charData.name)
+	setCharacterLevel(charData.level)
+	if #build.skillsTab.socketGroupList > 0 and (not build.mainSocketGroup or build.mainSocketGroup < 1 or build.mainSocketGroup > #build.skillsTab.socketGroupList) then
+		build.mainSocketGroup = 1
+	end
+	recalc()
+	return {
+		state = extractState(false),
+		xml = exportXml(),
+	}
+end
+
+handlers.import_build_file = function(params)
+	if not params or type(params.json) ~= "string" or params.json == "" then
+		error("json is required")
+	end
+	local tbl, _, err = dkjson.decode(params.json)
+	if type(tbl) ~= "table" then
+		error("Invalid .build JSON: " .. tostring(err or "not a JSON object"))
+	end
+
+	newBuild()
+	build.buildName = (params.name and params.name ~= "") and tostring(params.name)
+		or (type(tbl.name) == "string" and tbl.name ~= "" and tbl.name)
+		or "Imported Build"
+
+	local warnings = {}
+
+	local okTree, unknownPassives, disconnected = pcall(BuildExportPoE2.ImportTree, build.spec, tbl)
+	if not okTree then
+		warnings[#warnings + 1] = "Passive tree import error: " .. tostring(unknownPassives)
+	else
+		if type(unknownPassives) == "table" and #unknownPassives > 0 then
+			warnings[#warnings + 1] = "Unknown passive IDs: " .. tostring(#unknownPassives)
+		end
+		if type(disconnected) == "number" and disconnected > 0 then
+			warnings[#warnings + 1] = "Disconnected passive nodes: " .. tostring(disconnected)
+		end
+	end
+
+	local skillSet = build.skillsTab.skillSets[build.skillsTab.activeSkillSetId]
+	local okSkills, unknownGems = pcall(BuildExportPoE2.ImportSkills, build.skillsTab, skillSet, tbl)
+	if not okSkills then
+		warnings[#warnings + 1] = "Skills import error: " .. tostring(unknownGems)
+	elseif type(unknownGems) == "table" and #unknownGems > 0 then
+		warnings[#warnings + 1] = "Unknown gem IDs: " .. tostring(#unknownGems)
+	end
+
+	if #build.skillsTab.socketGroupList > 0 then
+		build.mainSocketGroup = 1
+	end
+
+	if type(tbl.inventory_slots) == "table" then
+		local reverseSlotMap = buildReverseSlotMap()
+		for _, slotEntry in ipairs(tbl.inventory_slots) do
+			if type(slotEntry) == "table" and type(slotEntry.additional_text) == "string" and slotEntry.additional_text ~= "" then
+				local key = tostring(slotEntry.inventory_id or "") .. ":" .. tostring(slotEntry.slot_x or 0)
+				local pobSlotName = reverseSlotMap[key]
+				if pobSlotName then
+					local imported, reason = tryImportBuildFileItem(pobSlotName, slotEntry.additional_text)
+					if not imported then
+						warnings[#warnings + 1] = "Skipped item in " .. pobSlotName .. ": " .. tostring(reason)
+					end
+				end
+			end
+		end
+	end
+
+	recalc()
+	return {
+		state = extractState(false),
+		xml = exportXml(),
+		warnings = arr(warnings),
+	}
+end
+
+handlers.export_xml = function()
+	return {
+		xml = exportXml(),
+	}
+end
+
+handlers.export_build_file = function(params)
+	params = params or {}
+	local metadata = {
+		name = params.name,
+		author = params.author,
+		description = params.description,
+	}
+	local selection = {
+		specIndex = (build.treeTab and build.treeTab.activeSpec) or 1,
+		skillSetId = (build.skillsTab and build.skillsTab.activeSkillSetId) or 1,
+		itemSetId = (build.itemsTab and build.itemsTab.activeItemSetId) or 1,
+	}
+	-- Guard against upstream BuildExportPoE2.lua nil-index when a gem lacks gemData/grantedEffect
+	local skillSet = build.skillsTab and build.skillsTab.skillSets and build.skillsTab.skillSets[selection.skillSetId]
+	local savedGemLists = {}
+	if skillSet and type(skillSet.socketGroupList) == "table" then
+		for gi, group in ipairs(skillSet.socketGroupList) do
+			if type(group.gemList) == "table" then
+				local hasBad = false
+				for _, gem in ipairs(group.gemList) do
+					if not (gem.gemData and gem.gemData.grantedEffect) then
+						hasBad = true
+						break
+					end
+				end
+				if hasBad then
+					savedGemLists[gi] = group.gemList
+					local filtered = {}
+					for _, gem in ipairs(group.gemList) do
+						if gem.gemData and gem.gemData.grantedEffect then
+							filtered[#filtered + 1] = gem
+						end
+					end
+					group.gemList = filtered
+				end
+			end
+		end
+	end
+	local okExport, json, err = pcall(BuildExportPoE2.Export, build, metadata, selection)
+	if skillSet and type(skillSet.socketGroupList) == "table" then
+		for gi, origList in pairs(savedGemLists) do
+			skillSet.socketGroupList[gi].gemList = origList
+		end
+	end
+	if not okExport then
+		error(tostring(json))
+	end
+	if not json then
+		error(tostring(err or "Failed to export .build file"))
+	end
+	-- Guarantee top-level list fields serialize as JSON arrays `[]` even when empty
+	local decoded = dkjson.decode(json)
+	if type(decoded) == "table" then
+		local modified = false
+		for _, key in ipairs({ "passives", "skills", "inventory_slots" }) do
+			if type(decoded[key]) == "table" then
+				if next(decoded[key]) == nil then
+					modified = true
+				end
+				setmetatable(decoded[key], ARRAY_META)
+			end
+		end
+		if type(decoded.skills) == "table" then
+			for _, sk in ipairs(decoded.skills) do
+				if type(sk) == "table" and type(sk.support_skills) == "table" then
+					setmetatable(sk.support_skills, ARRAY_META)
+				end
+			end
+		end
+		if modified then
+			json = dkjson.encode(decoded, { indent = true, level = 0 }) or json
+		end
+	end
+
+	local defaultDir = BuildExportPoE2.DefaultDir()
+	local fullPath = BuildExportPoE2.BuildPath(metadata.name or build.buildName, getTreeVersion())
+	local filename = fullPath:match("([^/\\]+)$") or "build.build"
+	return {
+		json = json,
+		filename = filename,
+		defaultDir = defaultDir,
+	}
+end
+
+handlers.get_state = function(params)
+	params = params or {}
+	return extractState(params.includeXml == true)
+end
+
+handlers.set_level = function(params)
+	if not params or params.level == nil then
+		error("level is required")
+	end
+	setCharacterLevel(params.level)
+	recalc()
+	return {
+		state = extractState(false),
+		xml = exportXml(),
+	}
+end
+
+handlers.set_main_skill = function(params)
+	local idx = params and tonumber(params.index)
+	local count = (build.skillsTab and build.skillsTab.socketGroupList and #build.skillsTab.socketGroupList) or 0
+	if not idx or idx < 1 or idx > count then
+		error("Invalid main skill group index: " .. tostring(params and params.index))
+	end
+	build.mainSocketGroup = math.floor(idx)
+	if build.controls and build.controls.mainSocketGroup then
+		build.controls.mainSocketGroup.selIndex = build.mainSocketGroup
+	end
+	recalc()
+	return {
+		state = extractState(false),
+		xml = exportXml(),
+	}
+end
+
+handlers.toggle_passive = function(params)
+	local nodeId = params and tonumber(params.nodeId)
+	if not nodeId then
+		error("nodeId is required")
+	end
+	local node = build.spec and build.spec.nodes and build.spec.nodes[nodeId]
+	if not node then
+		error("Unknown passive node ID: " .. tostring(nodeId))
+	end
+
+	if build.spec.allocNodes[nodeId] then
+		if not node.depends then
+			build.spec:BuildAllDependsAndPaths()
+		end
+		build.spec:DeallocNode(node)
+	else
+		if not node.path then
+			build.spec:BuildAllDependsAndPaths()
+		end
+		local ok = pcall(function()
+			build.spec:AllocNode(node)
+		end)
+		if not ok or not build.spec.allocNodes[nodeId] then
+			-- Fallback direct allocation when disconnected or missing parent assertions
+			node.alloc = true
+			node.allocMode = 0
+			if node.isAttribute then
+				build.spec:SwitchAttributeNode(node.id, build.spec.attributeIndex or 1)
+			elseif node.isMultipleChoiceVariant and not build.spec.hashOverrides[node.id] and node.options and node.options[1] then
+				build.spec:SwitchVariantNode(node.id, node.options[1].effectId)
+			end
+			build.spec.allocNodes[node.id] = node
+			build.spec:BuildAllDependsAndPaths()
+		end
+	end
+
+	recalc()
+	return {
+		state = extractState(false),
+		xml = exportXml(),
+	}
+end
+
+handlers.import_item = function(params)
+	if not params or type(params.rawText) ~= "string" or params.rawText == "" then
+		error("rawText is required")
+	end
+	local rawText = params.rawText:gsub("\r\n", "\n"):gsub("\r", "\n")
+	rawText = rawText:gsub("^%s+", ""):gsub("%s+$", "")
+
+	local before = extractStats()
+	build.itemsTab:CreateDisplayItemFromRaw(rawText)
+	local newItem = build.itemsTab.displayItem
+	if not newItem or not newItem.base then
+		if build.itemsTab.SetDisplayItem then
+			pcall(function() build.itemsTab:SetDisplayItem() end)
+		end
+		error("Failed to parse item raw text")
+	end
+
+	local equip = params.equip ~= false
+	local explicitSlot = (type(params.slotName) == "string" and params.slotName ~= "") and params.slotName or nil
+	local noAutoEquip = (not equip) or (explicitSlot ~= nil)
+
+	build.itemsTab:AddDisplayItem(noAutoEquip)
+
+	if equip and explicitSlot then
+		local slot = build.itemsTab.slots[explicitSlot]
+		if not slot then
+			error("Unknown slot: " .. explicitSlot)
+		end
+		slot:SetSelItemId(newItem.id)
+		build.itemsTab:PopulateSlots()
+		build.itemsTab:AddUndoState()
+		build.buildFlag = true
+	end
+
+	recalc()
+	local equippedSlot = ""
+	if equip then
+		if explicitSlot and build.itemsTab.slots[explicitSlot] and build.itemsTab.slots[explicitSlot].selItemId == newItem.id then
+			equippedSlot = explicitSlot
+		else
+			equippedSlot = findEquippedSlotForItemId(newItem.id)
+		end
+	end
+	local after = extractStats()
+	local delta = computeDelta(before, after)
+
+	return {
+		item = extractItem(newItem, equippedSlot ~= "" and equippedSlot or nil),
+		equippedSlot = equippedSlot,
+		state = extractState(false),
+		before = before,
+		after = after,
+		delta = delta,
+		xml = exportXml(),
+	}
+end
+
+handlers.equip_item = function(params)
+	local itemId = params and tonumber(params.itemId)
+	if not itemId then
+		error("itemId is required")
+	end
+	local item = build.itemsTab and build.itemsTab.items and build.itemsTab.items[itemId]
+	if not item then
+		error("Item not found: " .. tostring(itemId))
+	end
+
+	local targetSlot
+	if type(params.slotName) == "string" and params.slotName ~= "" then
+		targetSlot = build.itemsTab.slots[params.slotName]
+		if not targetSlot then
+			error("Unknown slot: " .. params.slotName)
+		end
+	else
+		local fallbackSlot
+		for _, slot in ipairs(build.itemsTab.orderedSlots or {}) do
+			if not slot.nodeId and slot:IsShown() and build.itemsTab:IsItemValidForSlot(item, slot.slotName) then
+				if slot.selItemId == 0 then
+					targetSlot = slot
+					break
+				elseif not fallbackSlot then
+					fallbackSlot = slot
+				end
+			end
+		end
+		targetSlot = targetSlot or fallbackSlot
+		if not targetSlot then
+			error("No valid equipment slot found for item: " .. tostring(itemId))
+		end
+	end
+
+	-- Remove from any other non-jewel slot currently holding this item
+	for _, slot in pairs(build.itemsTab.slots) do
+		if slot ~= targetSlot and slot.selItemId == itemId then
+			slot:SetSelItemId(0)
+		end
+	end
+	targetSlot:SetSelItemId(itemId)
+	build.itemsTab:PopulateSlots()
+	build.itemsTab:AddUndoState()
+	recalc()
+	return {
+		state = extractState(false),
+		xml = exportXml(),
+	}
+end
+
+handlers.remove_item = function(params)
+	local itemId = params and tonumber(params.itemId)
+	if not itemId then
+		error("itemId is required")
+	end
+	local item = build.itemsTab and build.itemsTab.items and build.itemsTab.items[itemId]
+	if not item then
+		error("Item not found: " .. tostring(itemId))
+	end
+	build.itemsTab:DeleteItem(item)
+	build.itemsTab:PopulateSlots()
+	recalc()
+	return {
+		state = extractState(false),
+		xml = exportXml(),
+	}
+end
+
+handlers.toggle_skill_group = function(params)
+	local idx = params and tonumber(params.index)
+	local group = idx and build.skillsTab and build.skillsTab.socketGroupList and build.skillsTab.socketGroupList[idx]
+	if not group then
+		error("Skill group not found: " .. tostring(params and params.index))
+	end
+	group.enabled = params.enabled == true
+	build.skillsTab:ProcessSocketGroup(group)
+	recalc()
+	return {
+		state = extractState(false),
+		xml = exportXml(),
+	}
+end
+
+handlers.toggle_gem = function(params)
+	local groupIdx = params and tonumber(params.groupIndex)
+	local gemIdx = params and tonumber(params.gemIndex)
+	local group = groupIdx and build.skillsTab and build.skillsTab.socketGroupList and build.skillsTab.socketGroupList[groupIdx]
+	if not group then
+		error("Skill group not found: " .. tostring(params and params.groupIndex))
+	end
+	local gem = gemIdx and group.gemList and group.gemList[gemIdx]
+	if not gem then
+		error("Gem not found: " .. tostring(params and params.gemIndex))
+	end
+	gem.enabled = params.enabled == true
+	build.skillsTab:ProcessSocketGroup(group)
+	recalc()
+	return {
+		state = extractState(false),
+		xml = exportXml(),
+	}
+end
+
+handlers.add_socket_group = function(params)
+	if not params or type(params.pasteText) ~= "string" or params.pasteText == "" then
+		error("pasteText is required")
+	end
+	local list = build.skillsTab.socketGroupList
+	local beforeCount = #list
+
+	build.skillsTab:PasteSocketGroup(params.pasteText)
+	if #list == beforeCount then
+		local normalized = normalizePasteTextForPoB(params.pasteText)
+		if normalized ~= "" then
+			build.skillsTab:PasteSocketGroup(normalized)
+		end
+	end
+	if #list == beforeCount then
+		error("Could not parse any gems from pasteText")
+	end
+
+	local newGroup = list[#list]
+	build.skillsTab:ProcessSocketGroup(newGroup)
+	if beforeCount == 0 then
+		build.mainSocketGroup = #list
+	end
+	recalc()
+	return {
+		state = extractState(false),
+		xml = exportXml(),
+	}
+end
+
+handlers.get_tree_data = function()
+	return buildTreeData()
+end
+
+handlers.get_gem_catalog = function(params)
+	params = params or {}
+	local query = type(params.query) == "string" and params.query:lower():gsub("^%s+", ""):gsub("%s+$", "") or ""
+	local limit = math.max(1, math.min(2000, math.floor(tonumber(params.limit) or 100)))
+
+	local entries = {}
+	for gemId, gemData in pairs((data and data.gems) or {}) do
+		if type(gemData) == "table" and gemData.name then
+			local grantedEffect = gemData.grantedEffect
+			local name = tostring(gemData.name)
+			local nameLower = name:lower()
+			local matched = true
+			local isPrefix = false
+			if query ~= "" then
+				local idLower = tostring(gemData.id or gemId):lower()
+				local tagLower = tostring(gemData.tagString or ""):lower()
+				local typeLower = tostring(gemData.gemType or ""):lower()
+				local famLower = tostring(gemData.gemFamily or ""):lower()
+				if nameLower:sub(1, #query) == query then
+					matched = true
+					isPrefix = true
+				elseif nameLower:find(query, 1, true)
+					or idLower:find(query, 1, true)
+					or tagLower:find(query, 1, true)
+					or typeLower:find(query, 1, true)
+					or famLower:find(query, 1, true) then
+					matched = true
+				else
+					matched = false
+				end
+			end
+			if matched then
+				local entry = {
+					id = tostring(gemData.id or gemId),
+					name = name,
+					isSupport = (grantedEffect and grantedEffect.support == true) or false,
+					color = resolveGemColor(gemData, grantedEffect),
+					tags = extractGemTags(gemData, grantedEffect),
+					maxLevel = safeNum(gemData.naturalMaxLevel or 20),
+					_prefix = isPrefix,
+					_nameLower = nameLower,
+				}
+				if grantedEffect and type(grantedEffect.description) == "string" and grantedEffect.description ~= "" then
+					entry.description = stripColorCodes(grantedEffect.description)
+				end
+				entries[#entries + 1] = entry
+			end
+		end
+	end
+
+	table.sort(entries, function(a, b)
+		if a._prefix ~= b._prefix then
+			return a._prefix
+		end
+		if a._nameLower ~= b._nameLower then
+			return a._nameLower < b._nameLower
+		end
+		return a.id < b.id
+	end)
+
+	local out = {}
+	local n = math.min(#entries, limit)
+	for i = 1, n do
+		local e = entries[i]
+		e._prefix = nil
+		e._nameLower = nil
+		out[i] = e
+	end
+	return arr(out)
+end
+
+-- Initialize blank build and announce readiness
+newBuild()
+sendJSON({
+	event = "ready",
+	treeVersion = getTreeVersion(),
+})
+
+-- Main NDJSON RPC loop
+local function traceback(err)
+	return debug.traceback(tostring(err), 2)
+end
+
+while true do
+	local line = io.stdin:read("*l")
+	if not line then
+		break
+	end
+	line = line:gsub("\r$", "")
+	if line ~= "" then
+		local req, _, decodeErr = dkjson.decode(line)
+		if type(req) ~= "table" then
+			sendJSON({
+				id = dkjson.null,
+				ok = false,
+				error = "Invalid JSON request: " .. tostring(decodeErr or "expected object"),
+			})
+		else
+			local id = req.id
+			local cmd = req.cmd
+			local handler = type(cmd) == "string" and handlers[cmd] or nil
+			if not handler then
+				sendJSON({
+					id = id,
+					ok = false,
+					error = "Unknown command: " .. tostring(cmd),
+				})
+			else
+				local ok, result = xpcall(function()
+					return handler(req.params)
+				end, traceback)
+				if ok then
+					sendJSON({
+						id = id,
+						ok = true,
+						result = result,
+					})
+				else
+					sendJSON({
+						id = id,
+						ok = false,
+						error = tostring(result),
+					})
+				end
+			end
+		end
+	end
+end

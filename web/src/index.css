@@ -1,3 +1,161 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --poe-bg: #0b0d12;
+    --poe-panel: #12151e;
+    --poe-surface: #181c28;
+    --poe-border: #2a2f3f;
+    --poe-gold: #c8a96e;
+    --poe-gold-dim: #8b7344;
+    --poe-text: #e8e1d5;
+    --poe-muted: #8f96a8;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #2f3548 #0e1118;
+  }
+
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: #0e1118;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: #2f3548;
+    border-radius: 999px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background: #8b7344;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+  }
+
+  body {
+    background-color: var(--poe-bg);
+    background-image:
+      radial-gradient(ellipse 80% 50% at 50% -15%, rgba(200, 169, 110, 0.08), transparent 60%),
+      radial-gradient(ellipse 60% 45% at 100% 100%, rgba(82, 184, 201, 0.04), transparent 55%);
+    color: var(--poe-text);
+    font-family:
+      -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
+      'Microsoft YaHei', sans-serif;
+  }
+}
+
+@layer components {
+  .num {
+    font-family:
+      ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Monaco, Consolas, 'Liberation Mono',
+      monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .poe-panel {
+    background: linear-gradient(180deg, rgba(20, 24, 34, 0.96) 0%, rgba(16, 19, 27, 0.98) 100%);
+    border: 1px solid rgba(200, 169, 110, 0.16);
+  }
+
+  .poe-card {
+    background: rgba(24, 28, 40, 0.72);
+    border: 1px solid rgba(42, 47, 63, 0.95);
+    transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
+  }
+
+  .poe-card:hover {
+    border-color: rgba(200, 169, 110, 0.4);
+    background: rgba(29, 34, 48, 0.88);
+  }
+
+  .poe-input {
+    background: #0d1017;
+    border: 1px solid #2b3142;
+    color: #e8e1d5;
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+  }
+
+  .poe-input::placeholder {
+    color: #5e6577;
+  }
+
+  .poe-input:focus {
+    outline: none;
+    border-color: rgba(200, 169, 110, 0.7);
+    box-shadow: 0 0 0 2px rgba(200, 169, 110, 0.14);
+  }
+
+  .poe-btn-gold {
+    background: linear-gradient(180deg, #d4b679 0%, #ad8b4f 100%);
+    color: #14110b;
+    border: 1px solid rgba(244, 224, 178, 0.55);
+    font-weight: 600;
+    transition: filter 140ms ease, transform 100ms ease, box-shadow 140ms ease;
+  }
+
+  .poe-btn-gold:hover:not(:disabled) {
+    filter: brightness(1.07);
+    box-shadow: 0 0 14px rgba(200, 169, 110, 0.28);
+  }
+
+  .poe-btn-gold:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  .poe-btn-gold:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .poe-btn-ghost {
+    background: rgba(24, 28, 40, 0.8);
+    border: 1px solid #2e3447;
+    color: #d8d1c5;
+    transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+  }
+
+  .poe-btn-ghost:hover:not(:disabled) {
+    border-color: rgba(200, 169, 110, 0.5);
+    background: rgba(34, 39, 55, 0.95);
+    color: #f4ebd8;
+  }
+
+  .poe-btn-ghost:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .poe-divider {
+    height: 1px;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(200, 169, 110, 0.35) 20%,
+      rgba(200, 169, 110, 0.35) 80%,
+      transparent 100%
+    );
+  }
+}
+
+/* Remove number input spinners inside top bar level field */
+input[type='number'].no-spinner::-webkit-outer-spin-button,
+input[type='number'].no-spinner::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type='number'].no-spinner {
+  -moz-appearance: textfield;
+}

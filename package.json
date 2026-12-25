@@ -8,6 +8,7 @@
     "verify:headless": "./scripts/run_headless.sh scripts/verify_headless.lua",
     "dev:server": "npm --workspace=server run dev",
     "dev:web": "npm --workspace=web run dev",
+    "start": "npm --workspace=server run start",
     "build": "npm --workspace=server run build && npm --workspace=web run build",
     "typecheck": "npm --workspace=server run typecheck && npm --workspace=web run typecheck",
     "test": "npm --workspace=server run test"
