@@ -1,7 +1,8 @@
 import { Router } from 'express';
-import type { PassiveTreeData, Poe2DbEnrichment } from '../../../shared/types.js';
+import type { ItemImportPreview, PassiveTreeData, Poe2DbEnrichment } from '../../../shared/types.js';
 import type { IPobClient } from '../engine/pobClient.js';
 import { HttpError } from '../httpError.js';
+import type { ChineseItemImporter } from '../services/chineseItemImporter.js';
 import type { Poe2DbKind, Poe2DbService } from '../services/poe2db.js';
 import type { TranslatorService } from '../services/translator.js';
 import { asyncHandler } from './asyncHandler.js';
@@ -19,6 +20,7 @@ export function createMetaRouter(
   pobClient: IPobClient,
   poe2db: Poe2DbService,
   translator?: TranslatorService,
+  chineseItemImporter?: ChineseItemImporter,
 ): Router {
   const router = Router();
   let cachedTree: PassiveTreeData | null = null;
@@ -118,6 +120,34 @@ export function createMetaRouter(
       }
       const results: Record<string, Poe2DbEnrichment> = await poe2db.batchLookup(normalized);
       res.json(results);
+    }),
+  );
+
+  router.post(
+    '/items/preview-import',
+    asyncHandler(async (req, res) => {
+      const rawText = (req.body as { rawText?: unknown } | undefined)?.rawText;
+      if (typeof rawText !== 'string' || !rawText.trim()) {
+        throw new HttpError(400, 'rawText is required');
+      }
+      if (!chineseItemImporter) {
+        const normalized = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+        const fallback: ItemImportPreview = {
+          wasChinese: false,
+          englishText: normalized,
+          baseRecognized: true,
+          untranslatedLines: [],
+          lines: normalized.split('\n').map((line, idx) => ({
+            lineNumber: idx + 1,
+            original: line,
+            translated: line,
+            status: 'passthrough',
+          })),
+        };
+        res.json(fallback);
+        return;
+      }
+      res.json(chineseItemImporter.convert(rawText));
     }),
   );
 

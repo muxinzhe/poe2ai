@@ -13,6 +13,7 @@ import type { PoeAuthService } from './services/poeAuth.js';
 import type { BuildStorage } from './services/storage.js';
 import type { TranslatorService } from './services/translator.js';
 import type { IconCatalogService } from './services/iconCatalog.js';
+import type { ChineseItemImporter } from './services/chineseItemImporter.js';
 
 export interface AppDependencies {
   pobClient: IPobClient;
@@ -21,6 +22,7 @@ export interface AppDependencies {
   poe2db: Poe2DbService;
   translator?: TranslatorService;
   iconCatalog?: IconCatalogService;
+  chineseItemImporter?: ChineseItemImporter;
   treeAssetsDir?: string;
   fetchFn?: typeof fetch;
   buildPlannerDir?: string;
@@ -39,6 +41,7 @@ export function createApp(deps: AppDependencies): Express {
     deps.poeAuth,
     deps.translator,
     deps.iconCatalog,
+    deps.chineseItemImporter,
   );
 
   if (deps.treeAssetsDir) {
@@ -51,7 +54,7 @@ export function createApp(deps: AppDependencies): Express {
     );
   }
 
-  app.use('/api', createMetaRouter(deps.pobClient, deps.poe2db, deps.translator));
+  app.use('/api', createMetaRouter(deps.pobClient, deps.poe2db, deps.translator, deps.chineseItemImporter));
   app.use('/api/auth/poe', createAuthRouter(deps.poeAuth, session));
   app.use(
     '/api/builds',

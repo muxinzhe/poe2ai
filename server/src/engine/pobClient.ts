@@ -3,6 +3,7 @@ import path from 'node:path';
 import type {
   BuildState,
   CalculationSelection,
+  CompareItemResult,
   GemReference,
   BuildStatsSummary,
   GemCatalogEntry,
@@ -69,6 +70,7 @@ export interface IPobClient {
     slotName?: string;
     equip?: boolean;
   }): Promise<ImportItemWorkerResult>;
+  compareItem?(params: { itemId: number; slotName?: string }): Promise<CompareItemResult>;
   equipItem(params: { itemId: number; slotName?: string }): Promise<BuildMutationResult>;
   removeItem(params: { itemId: number }): Promise<BuildMutationResult>;
   toggleSkillGroup(params: { index: number; enabled: boolean }): Promise<BuildMutationResult>;
@@ -519,6 +521,10 @@ export class PobClient implements IPobClient {
     equip?: boolean;
   }): Promise<ImportItemWorkerResult> {
     return this.call('import_item', params);
+  }
+
+  compareItem(params: { itemId: number; slotName?: string }): Promise<CompareItemResult> {
+    return this.call('compare_item', params);
   }
 
   equipItem(params: { itemId: number; slotName?: string }): Promise<BuildMutationResult> {

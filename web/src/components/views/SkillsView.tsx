@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Copy, ExternalLink, Gem, Link2, Loader2, Plus, Search, Sparkles, Swords, Trash2, X } from 'lucide-react';
-import type { GemCatalogEntry, GemInfo, Poe2DbEnrichment, SkillGroupInfo, SkillsViewProps } from '../../../../shared/types';
+import type { GemCatalogEntry, GemInfo, SkillGroupInfo, SkillsViewProps } from '../../../../shared/types';
 import { localizedText } from '../../../../shared/localization';
 import { gemDetails } from '../../../../shared/gemPresentation';
 
@@ -16,14 +16,12 @@ interface Preview {
 const colors = { red: 'border-red-400 text-red-300', green: 'border-emerald-400 text-emerald-300', blue: 'border-sky-400 text-sky-300', white: 'border-zinc-400 text-zinc-200' };
 
 export const SkillsView: React.FC<SkillsViewProps> = ({
-  skillGroups, busy = false, onRemoveGem, onAddSocketGroup, onLookupPoe2Db, onSearchGemCatalog,
+  skillGroups, busy = false, onRemoveGem, onAddSocketGroup, onSearchGemCatalog,
 }) => {
   const [hovered, setHovered] = useState<Preview | null>(null);
   const [pinned, setPinned] = useState<Preview | null>(null);
-  const [enrichments, setEnrichments] = useState<Record<string, Poe2DbEnrichment>>({});
   const [failedIcons, setFailedIcons] = useState<Record<string, boolean>>({});
   const [copied, setCopied] = useState(false);
-  const [lookupBusy, setLookupBusy] = useState(false);
   const [error, setError] = useState('');
   const [showAdd, setShowAdd] = useState(false);
   const [pasteText, setPasteText] = useState('');
@@ -34,7 +32,7 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
   const tooltipRef = useRef<HTMLDivElement>(null);
   const preview = pinned || hovered;
   const closePreview = () => { setPinned(null); setHovered(null); setCopied(false); };
-  const gemName = (gem: GemInfo) => localizedText(gem.name, gem.nameCn || enrichments[gem.name]?.nameCn);
+  const gemName = (gem: GemInfo) => localizedText(gem.name, gem.nameCn);
 
   useEffect(() => {
     // Indices may shift after removal. Never leave a stale gem in a pinned card.
@@ -70,7 +68,7 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
     position();
     window.addEventListener('resize', position);
     return () => window.removeEventListener('resize', position);
-  }, [preview, enrichments]);
+  }, [preview]);
 
   useEffect(() => {
     if (!showAdd || !query.trim()) { setResults([]); setSearchBusy(false); return; }
@@ -85,7 +83,7 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
   }, [query, showAdd, onSearchGemCatalog]);
 
   const icon = (gem: GemInfo, small = false) => {
-    const url = gem.iconUrl || enrichments[gem.name]?.iconUrl;
+    const url = gem.iconUrl;
     return <span className={`flex shrink-0 items-center justify-center overflow-hidden rounded-full border bg-poe-bg ${colors[gem.color]} ${small ? 'h-6 w-6' : 'h-9 w-9'}`}>
       {url && !failedIcons[url]
         ? <img src={url} alt="" className="h-full w-full object-contain" onError={() => setFailedIcons(previous => ({ ...previous, [url]: true }))} />
@@ -186,13 +184,7 @@ export const SkillsView: React.FC<SkillsViewProps> = ({
           try { await navigator.clipboard.writeText([gemName(preview.gem), ...detail.sections.flatMap(section => [...(detail.sections.length > 1 && section.label ? [section.label] : []), ...section.lines]), detail.description].filter(Boolean).join('\n')); setCopied(true); }
           catch { setError('無法存取剪貼簿，請選取浮窗文字複製'); }
         }}>{copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}複製</button>
-        <button disabled={lookupBusy} onClick={async () => {
-          setLookupBusy(true); const name = preview.gem.name;
-          try { const result = await onLookupPoe2Db('gem', name); if (result) setEnrichments(previous => ({ ...previous, [name]: result })); }
-          catch (err) { setError(err instanceof Error ? err.message : '查詢失敗'); }
-          finally { setLookupBusy(false); }
-        }} className="disabled:opacity-50">{lookupBusy ? '查詢中…' : '按需查詢'}</button>
-        <a href={enrichments[preview.gem.name]?.url || `https://poe2db.tw/tw/${encodeURIComponent(preview.gem.name.replace(/\s+/g, '_'))}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1"><ExternalLink className="h-3 w-3" />資料頁</a>
+        <a href={`https://poe2db.tw/tw/${encodeURIComponent(preview.gem.name.replace(/\s+/g, '_'))}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 hover:text-poe-gold"><ExternalLink className="h-3 w-3" />poe2db 資料頁</a>
       </div>}
     </div>, document.body)}
   </div>;

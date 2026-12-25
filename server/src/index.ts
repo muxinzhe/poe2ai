@@ -7,6 +7,7 @@ import { PoeAuthService } from './services/poeAuth.js';
 import { BuildStorage } from './services/storage.js';
 import { TranslatorService } from './services/translator.js';
 import { IconCatalogService } from './services/iconCatalog.js';
+import { ChineseItemImporter } from './services/chineseItemImporter.js';
 import { compileLocalizationPack } from './services/localizationCompiler.js';
 
 const repoRoot = resolveRepoRoot();
@@ -22,6 +23,11 @@ const storage = new BuildStorage(dataDir);
 const poeAuth = new PoeAuthService({ dataDir });
 const i18nDir = path.join(repoRoot, 'thirdparty', 'PoeCharm2', 'Data', 'Translate', 'zh-rTW');
 const translator = new TranslatorService(i18nDir);
+const chineseItemImporter = new ChineseItemImporter({
+  i18nDir,
+  pobUniquesDir: path.join(repoRoot, 'thirdparty', 'PathOfBuilding-PoE2', 'src', 'Data', 'Uniques'),
+  localizationPackPath: localization?.path,
+});
 const iconCatalog = new IconCatalogService({
   ndjsonPath: path.join(repoRoot, 'thirdparty', 'Exiled-Exchange-2', 'renderer', 'public', 'data', 'en', 'items.ndjson'),
   dataDir,
@@ -37,6 +43,7 @@ const app = createApp({
   poe2db,
   translator,
   iconCatalog,
+  chineseItemImporter,
   treeAssetsDir,
   webDistDir,
 });

@@ -22,7 +22,9 @@ Path of Exile 2 (PoE2) BD 构建库与数值计算平台，以无头模式运行
 ├── scripts/                  # 本地 LuaJIT+lua-utf8 运行时安装与无头启动脚本
 ├── docs/architecture.md      # 架构与协议文档
 └── thirdparty/
-    └── PathOfBuilding-PoE2/  # 上游 PoE2 计算引擎（git submodule）
+    ├── PathOfBuilding-PoE2/  # 上游 PoE2 计算引擎（git submodule）
+    ├── PoeCharm2/            # 繁体中文 zh-rTW 译文数据（git submodule）
+    └── Exiled-Exchange-2/    # 物品与宝石图标数据（git submodule）
 ```
 
 ## 快速开始
@@ -60,3 +62,23 @@ npm run audit:i18n   # 需先启动本地后端；报告写入忽略的 data/tra
 后端启动时自动检查并编译繁中模板包；也可运行 `npm run compile:i18n` 提前生成。技能描述保留 PoB 原始分支和数值格式化规则，装备使用上游词缀格式规则绑定，未映射内容仍保留文本回退。
 
 翻译规则、源数据限制、更新后的检查步骤见 [docs/localization.md](docs/localization.md)。
+
+## 致谢
+
+本项目依托以下优秀的开源项目与社区资源构建，谨此致谢：
+
+### PoE2 引擎与社区数据
+- **[PathOfBuilding-PoE2](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2)**：提供底层无头构筑计算引擎、天赋树数据与贴图资源、词缀/技能描述规则及导入导出逻辑。
+- **[PoeCharm2](https://github.com/chuanhsing/PoeCharm2)**：提供繁体中文（`zh-rTW`）技能、天赋、装备及词缀译文词典。
+- **[Exiled-Exchange-2](https://github.com/Kvan7/Exiled-Exchange-2)**：提供物品与宝石图标索引数据（`items.ndjson`）。
+- **[poe2db.tw](https://poe2db.tw/)**：提供按需查询的中文游戏资料参考。
+
+### 无头运行时与资源处理
+- **[LuaJIT](https://github.com/LuaJIT/LuaJIT)** & **[luautf8](https://github.com/starwing/luautf8)**：驱动无头 PoB-PoE2 Lua 引擎与 UTF-8 字符处理。
+- **[Pillow](https://python-pillow.org/)** & **[Zstandard](https://github.com/facebook/zstd)**：用于将 PoB-PoE2 天赋树 `DDS.ZST` 贴图提取为浏览器可用的 WebP 雪碧图。
+
+### 前后端框架与工具
+- **[React](https://react.dev/)**、[Vite](https://vite.dev/)、[Tailwind CSS](https://tailwindcss.com/)、[Lucide](https://lucide.dev/)：前端界面框架、构建工具、样式系统与图标库。
+- **[Express](https://expressjs.com/)**、[cors](https://github.com/expressjs/cors)、[TypeScript](https://www.typescriptlang.org/)、[tsx](https://github.com/privatenumber/tsx)：后端 API 服务、前后端共享类型约束与开发运行环境。
+
+> *Path of Exile 2* 及其相关游戏数据与美术素材版权归 Grinding Gear Games 所有。本项目为独立社区工具，与 Grinding Gear Games 无官方关联。

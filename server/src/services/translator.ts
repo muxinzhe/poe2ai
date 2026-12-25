@@ -504,7 +504,8 @@ export class TranslatorService {
     return localized.some((line, i) => line !== lines[i]) ? localized : undefined;
   }
 
-  private enrichItem(item: ItemInfo): ItemInfo {
+  enrichItem(item: ItemInfo): ItemInfo {
+    this.ensureLoaded();
     const baseNameCn = this.translateItemName(item.baseName);
     const typeCn = item.type ? this.translateStatLine(item.type) : undefined;
     const nameCn =

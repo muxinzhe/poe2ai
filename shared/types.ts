@@ -279,11 +279,38 @@ export interface PoeCharacterSummary {
   realm: string;
 }
 
+export interface ItemImportLinePreview {
+  lineNumber: number;
+  original: string;
+  translated?: string;
+  status: 'translated' | 'passthrough' | 'ignored' | 'untranslated';
+  reason?: string;
+}
+
+export interface ItemImportPreview {
+  wasChinese: boolean;
+  englishText: string;
+  baseRecognized: boolean;
+  untranslatedLines: string[];
+  lines: ItemImportLinePreview[];
+}
+
 // Import / Export payloads
 export interface ImportItemResult {
   item: ItemInfo;
   equippedSlot: string;
   state: BuildState;
+  before: BuildStatsSummary;
+  after: BuildStatsSummary;
+  delta: StatDelta;
+  untranslatedLines?: string[];
+}
+
+export interface CompareItemResult {
+  item: ItemInfo;
+  currentItem: ItemInfo | null;
+  targetSlot: string;
+  candidateSlots: string[];
   before: BuildStatsSummary;
   after: BuildStatsSummary;
   delta: StatDelta;
@@ -345,6 +372,8 @@ export interface EquipmentViewProps {
   busy?: boolean;
   lastImportResult?: ImportItemResult | null;
   onImportItem: (rawText: string, slotName?: string, equip?: boolean) => Promise<ImportItemResult | null>;
+  onPreviewImportItem?: (rawText: string) => Promise<ItemImportPreview>;
+  onCompareItem?: (itemId: number, slotName?: string) => Promise<CompareItemResult>;
   onEquipItem: (itemId: number, slotName?: string) => Promise<void> | void;
   onRemoveItem: (itemId: number) => Promise<void> | void;
   onLookupPoe2Db: (kind: 'item', name: string) => Promise<Poe2DbEnrichment | null>;

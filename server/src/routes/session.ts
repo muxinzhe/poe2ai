@@ -5,6 +5,7 @@ import type { PoeAuthService } from '../services/poeAuth.js';
 import { buildStatsPreview, type BuildStorage, type StoredBuildRecord } from '../services/storage.js';
 import type { TranslatorService } from '../services/translator.js';
 import type { IconCatalogService } from '../services/iconCatalog.js';
+import type { ChineseItemImporter } from '../services/chineseItemImporter.js';
 
 export class BuildSession {
   activeBuildId: string | null = null;
@@ -16,7 +17,21 @@ export class BuildSession {
     readonly poeAuth: PoeAuthService,
     readonly translator?: TranslatorService,
     readonly iconCatalog?: IconCatalogService,
+    readonly chineseItemImporter?: ChineseItemImporter,
   ) {}
+
+  convertImportItemText(rawText: string) {
+    if (!this.chineseItemImporter) {
+      return {
+        wasChinese: false,
+        englishText: rawText,
+        baseRecognized: true,
+        untranslatedLines: [] as string[],
+        lines: [],
+      };
+    }
+    return this.chineseItemImporter.convert(rawText);
+  }
 
   enrichState(state: BuildState): BuildState {
     let out = this.translator ? this.translator.enrichBuildState(state) : state;

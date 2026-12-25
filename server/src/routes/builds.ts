@@ -515,8 +515,9 @@ export function createBuildsRouter(
 
       const response = await session.withLock(async () => {
         await session.ensureActiveBuild(id);
+        const conversion = session.convertImportItemText(body.rawText as string);
         const imported = await session.pobClient.importItem({
-          rawText: body.rawText as string,
+          rawText: conversion.englishText,
           slotName,
           equip,
         });
@@ -539,6 +540,9 @@ export function createBuildsRouter(
           before: imported.before,
           after: imported.after,
           delta: imported.delta,
+          ...(conversion.untranslatedLines.length > 0
+            ? { untranslatedLines: conversion.untranslatedLines }
+            : {}),
           build: {
             meta: updated.meta,
             state: enrichedState,
@@ -548,6 +552,39 @@ export function createBuildsRouter(
       });
 
       res.json(response);
+    }),
+  );
+
+  router.post(
+    '/:id/items/:itemId/compare',
+    asyncHandler(async (req, res) => {
+      const id = singleParam(req.params.id);
+      const itemId = Number(singleParam(req.params.itemId));
+      if (!Number.isInteger(itemId)) {
+        throw new HttpError(400, 'itemId must be an integer');
+      }
+      if (!session.pobClient.compareItem) {
+        throw new HttpError(501, 'Item comparison is not supported by the active engine');
+      }
+      const body = (req.body ?? {}) as { slotName?: unknown };
+      const slotName = typeof body.slotName === 'string' && body.slotName.trim() ? body.slotName.trim() : undefined;
+
+      const compared = await session.withLock(async () => {
+        await session.ensureActiveBuild(id);
+        const result = await session.pobClient.compareItem!({ itemId, slotName });
+        const enrichItem = (it: typeof result.item) => {
+          let out = session.translator ? session.translator.enrichItem(it) : it;
+          out = session.iconCatalog ? session.iconCatalog.enrichItem(out) : out;
+          return out;
+        };
+        return {
+          ...result,
+          item: enrichItem(result.item),
+          currentItem: result.currentItem ? enrichItem(result.currentItem) : null,
+        };
+      });
+
+      res.json(compared);
     }),
   );
 

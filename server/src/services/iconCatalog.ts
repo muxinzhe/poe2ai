@@ -244,6 +244,13 @@ export class IconCatalogService {
     return undefined;
   }
 
+  enrichItem(item: ItemInfo): ItemInfo {
+    this.ensureLoaded();
+    if (item.iconUrl) return item;
+    const iconUrl = this.getItemIcon(item);
+    return iconUrl ? { ...item, iconUrl } : item;
+  }
+
   enrichBuildState(state: BuildState): BuildState {
     this.ensureLoaded();
     const skillGroups = state.skillGroups.map((group) => ({

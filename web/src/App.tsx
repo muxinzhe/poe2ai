@@ -68,7 +68,6 @@ export default function App() {
   const [activeBuild, setActiveBuild] = useState<StoredBuildDetail | null>(null);
   const [busy, setBusy] = useState(false);
   const [refreshingBuildId, setRefreshingBuildId] = useState<string | null>(null);
-  const [lastImportResult, setLastImportResult] = useState<ImportItemResult | null>(null);
 
   // Center navigation & overlay drawer state (starts collapsed so workspace has full width)
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -256,7 +255,6 @@ export default function App() {
     async (id: string) => {
       if (activeBuild?.meta.id === id) return;
       setBusy(true);
-      setLastImportResult(null);
       try {
         const detail = await api.builds.get(id);
         applyBuildDetail(detail);
@@ -279,7 +277,6 @@ export default function App() {
         classId: newBuildClassId,
         level: parsedLevel,
       });
-      setLastImportResult(null);
       applyBuildDetail(detail);
       setNewBuildModalOpen(false);
       setNewBuildName('');
@@ -313,7 +310,6 @@ export default function App() {
       setBusy(true);
       try {
         const detail = await api.builds.duplicate(id);
-        setLastImportResult(null);
         applyBuildDetail(detail);
         showToast('success', `已复制副本「${detail.meta.name}」`);
       } catch (err) {
@@ -333,7 +329,6 @@ export default function App() {
         const remaining = builds.filter((b) => b.id !== id);
         setBuilds(remaining);
         if (activeBuild?.meta.id === id) {
-          setLastImportResult(null);
           if (remaining.length > 0) {
             const nextDetail = await api.builds.get(remaining[0].id);
             applyBuildDetail(nextDetail);
@@ -359,7 +354,6 @@ export default function App() {
         setBuilds((prev) => prev.map((b) => (b.id === id ? detail.meta : b)));
         if (activeBuild?.meta.id === id) {
           setActiveBuild(detail);
-          setLastImportResult(null);
         }
         showToast('success', `已从 PoE 官方同步「${detail.meta.name}」`);
       } catch (err) {
@@ -466,7 +460,7 @@ export default function App() {
     async (
       rawText: string,
       slotName?: string,
-      equip = true
+      equip = false
     ): Promise<ImportItemResult | null> => {
       if (!activeBuild) return null;
       setBusy(true);
@@ -484,9 +478,9 @@ export default function App() {
           before: res.before,
           after: res.after,
           delta: res.delta,
+          untranslatedLines: res.untranslatedLines,
         };
-        setLastImportResult(result);
-        showToast('success', `已导入装备「${res.item.name}」`);
+        showToast('success', `已导入装备到装备库`);
         return result;
       } catch (err) {
         showToast('error', err instanceof Error ? err.message : '导入装备失败');
@@ -496,6 +490,16 @@ export default function App() {
       }
     },
     [activeBuild, applyBuildDetail, showToast]
+  );
+
+  const handleCompareItem = useCallback(
+    async (itemId: number, slotName?: string) => {
+      if (!activeBuild) {
+        throw new Error('当前没有选中的 BD');
+      }
+      return api.builds.compareItem(activeBuild.meta.id, itemId, slotName);
+    },
+    [activeBuild]
   );
 
   const handleEquipItem = useCallback(
@@ -902,8 +906,9 @@ export default function App() {
                   itemPool={activeBuild.state.itemPool}
                   stats={activeBuild.state.stats}
                   busy={busy}
-                  lastImportResult={lastImportResult}
                   onImportItem={handleImportItem}
+                  onPreviewImportItem={api.previewItemImport}
+                  onCompareItem={handleCompareItem}
                   onEquipItem={handleEquipItem}
                   onRemoveItem={handleRemoveItem}
                   onLookupPoe2Db={handleLookupPoe2Db}
@@ -922,8 +927,6 @@ export default function App() {
             calculationOutput={activeBuild?.state.calculationOutput}
             busy={busy}
             onConfigureCalculation={handleConfigureCalculation}
-            lastImportResult={lastImportResult}
-            onDismissDelta={() => setLastImportResult(null)}
           />
         </div>
       </div>
@@ -937,7 +940,6 @@ export default function App() {
         authStatus={authStatus}
         onAuthStatusChange={setAuthStatus}
         onBuildImported={(detail) => {
-          setLastImportResult(null);
           applyBuildDetail(detail);
           showToast('success', `已导入「${detail.meta.name}」`);
         }}

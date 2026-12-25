@@ -1,8 +1,10 @@
 import type {
   CalculationSelection,
+  CompareItemResult,
   GemReference,
   GemCatalogEntry,
   ImportItemResult,
+  ItemImportPreview,
   PassiveTreeData,
   Poe2DbEnrichment,
   PoeAuthStatus,
@@ -160,6 +162,13 @@ export const api = {
     return request<Record<string, Poe2DbEnrichment>>('/poe2db/batch', {
       method: 'POST',
       body: JSON.stringify({ items }),
+    });
+  },
+
+  previewItemImport(rawText: string): Promise<ItemImportPreview> {
+    return request<ItemImportPreview>('/items/preview-import', {
+      method: 'POST',
+      body: JSON.stringify({ rawText }),
     });
   },
 
@@ -379,6 +388,20 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(params),
       });
+    },
+
+    compareItem(
+      id: string,
+      itemId: number,
+      slotName?: string
+    ): Promise<CompareItemResult> {
+      return request<CompareItemResult>(
+        `/builds/${encodeURIComponent(id)}/items/${encodeURIComponent(itemId)}/compare`,
+        {
+          method: 'POST',
+          body: JSON.stringify(slotName ? { slotName } : {}),
+        }
+      );
     },
 
     equipItem(

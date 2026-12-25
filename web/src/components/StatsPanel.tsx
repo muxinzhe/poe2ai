@@ -6,12 +6,9 @@ import {
   Shield,
   Sparkles,
   Swords,
-  TrendingDown,
-  TrendingUp,
-  X,
   Zap,
 } from 'lucide-react';
-import type { BuildStatsSummary, ImportItemResult, ItemRarity, CalculationSelection, GemReference, SkillGroupInfo } from '../../../shared/types';
+import type { BuildStatsSummary, CalculationSelection, GemReference, SkillGroupInfo } from '../../../shared/types';
 import { CalculationSelector } from './CalculationSelector';
 
 export interface StatsPanelProps {
@@ -21,8 +18,6 @@ export interface StatsPanelProps {
   calculationOutput?: GemReference;
   busy?: boolean;
   onConfigureCalculation?: (selection: CalculationSelection) => void | Promise<void>;
-  lastImportResult?: ImportItemResult | null;
-  onDismissDelta?: () => void;
 }
 
 function fmtInt(value: number): string {
@@ -41,32 +36,6 @@ function fmtCompact(value: number): string {
 function fmtPct(value: number, digits = 1): string {
   if (!Number.isFinite(value)) return '0%';
   return `${value.toFixed(digits)}%`;
-}
-
-function fmtSigned(value: number, suffix = ''): string {
-  if (!Number.isFinite(value)) return `0${suffix}`;
-  const sign = value > 0 ? '+' : '';
-  const abs = Math.abs(value);
-  if (abs >= 10_000 && !suffix) {
-    return `${sign}${(value / 1000).toFixed(1)}K`;
-  }
-  return `${sign}${Math.round(value).toLocaleString('en-US')}${suffix}`;
-}
-
-function rarityTextClass(rarity: ItemRarity): string {
-  switch (rarity) {
-    case 'UNIQUE':
-    case 'RELIC':
-      return 'text-[#af6025]';
-    case 'RARE':
-      return 'text-[#ffff77]';
-    case 'MAGIC':
-      return 'text-[#8888ff]';
-    case 'NORMAL':
-      return 'text-[#c8c8c8]';
-    default:
-      return 'text-zinc-200';
-  }
 }
 
 interface PoolBarProps {
@@ -125,30 +94,7 @@ export const StatsPanel: React.FC<StatsPanelProps> = ({
   calculationOutput,
   busy,
   onConfigureCalculation,
-  lastImportResult,
-  onDismissDelta,
 }) => {
-  const deltaEntries = React.useMemo(() => {
-    if (!lastImportResult) return [];
-    const d = lastImportResult.delta;
-    const raw: Array<{ label: string; value: number; suffix?: string }> = [
-      { label: '综合 DPS', value: d.combinedDPS },
-      { label: '总 DPS', value: d.totalDPS },
-      { label: 'EHP', value: d.totalEHP },
-      { label: '生命', value: d.life },
-      { label: '能量护盾', value: d.energyShield },
-      { label: '魔力', value: d.mana },
-      { label: '精魂', value: d.spirit },
-      { label: '护甲', value: d.armour },
-      { label: '闪避', value: d.evasion },
-      { label: '火焰抗性', value: d.fireResist, suffix: '%' },
-      { label: '冰霜抗性', value: d.coldResist, suffix: '%' },
-      { label: '闪电抗性', value: d.lightningResist, suffix: '%' },
-      { label: '混沌抗性', value: d.chaosResist, suffix: '%' },
-    ];
-    return raw.filter((item) => Math.abs(item.value) >= 0.5);
-  }, [lastImportResult]);
-
   if (!stats) {
     return (
       <aside className="flex h-full w-full flex-col bg-[#0f121a]/95 border-l border-poe-border/80">
@@ -172,8 +118,6 @@ export const StatsPanel: React.FC<StatsPanelProps> = ({
     { label: '混抗', value: stats.chaosResist, color: '#a970d6', cap: 75 },
   ];
 
-  const isPositiveHeroDelta = lastImportResult ? lastImportResult.delta.combinedDPS >= 0 : true;
-
   return (
     <aside className="flex h-full w-full flex-col bg-[#0f121a]/95 border-l border-poe-border/80">
       {/* Header */}
@@ -185,74 +129,6 @@ export const StatsPanel: React.FC<StatsPanelProps> = ({
       </div>
 
       <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3.5">
-        {/* Equipment Import Delta Banner */}
-        {lastImportResult && (
-          <div
-            className={`rounded-lg border p-2.5 ${
-              isPositiveHeroDelta
-                ? 'border-emerald-500/40 bg-emerald-950/25'
-                : 'border-rose-500/40 bg-rose-950/25'
-            }`}
-          >
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-[11px] font-semibold">
-                  {isPositiveHeroDelta ? (
-                    <TrendingUp className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                  ) : (
-                    <TrendingDown className="h-3.5 w-3.5 text-rose-400 shrink-0" />
-                  )}
-                  <span className="text-[#f2eadb]">装备对比变化</span>
-                </div>
-                <p
-                  className={`mt-0.5 text-[11px] truncate font-medium ${rarityTextClass(
-                    lastImportResult.item.rarity
-                  )}`}
-                  title={lastImportResult.item.name}
-                >
-                  {lastImportResult.item.name}
-                </p>
-                <p className="text-[10px] text-zinc-400">
-                  槽位：{lastImportResult.equippedSlot || '背包'}
-                </p>
-              </div>
-              {onDismissDelta && (
-                <button
-                  type="button"
-                  onClick={onDismissDelta}
-                  className="rounded p-0.5 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
-                  title="关闭对比提示"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-
-            {deltaEntries.length > 0 ? (
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {deltaEntries.map((entry) => {
-                  const pos = entry.value > 0;
-                  return (
-                    <span
-                      key={entry.label}
-                      className={`num inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold border ${
-                        pos
-                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
-                          : 'bg-rose-500/15 text-rose-300 border-rose-500/35'
-                      }`}
-                    >
-                      <span className="font-sans font-normal text-zinc-300">{entry.label}</span>
-                      {fmtSigned(entry.value, entry.suffix)}
-                    </span>
-                  );
-                })}
-              </div>
-            ) : (
-              <p className="mt-1.5 text-[10px] text-zinc-400">主要战斗数值未发生明显变化</p>
-            )}
-          </div>
-        )}
-
         {onConfigureCalculation && <CalculationSelector skillGroups={skillGroups} output={calculationOutput} busy={busy} onChange={onConfigureCalculation} />}
 
         {/* DPS Hero Readout */}

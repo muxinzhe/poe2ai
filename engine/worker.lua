@@ -1232,6 +1232,61 @@ handlers.toggle_passive = function(params)
 	}
 end
 
+local function listValidSlotsForItem(item)
+	local nonSwap, swapSlots = {}, {}
+	for _, slot in ipairs(build.itemsTab.orderedSlots or {}) do
+		if not slot.nodeId and slot:IsShown() and build.itemsTab:IsItemValidForSlot(item, slot.slotName) then
+			if slot.slotName:find("Swap", 1, true) ~= nil then
+				swapSlots[#swapSlots + 1] = slot.slotName
+			else
+				nonSwap[#nonSwap + 1] = slot.slotName
+			end
+		end
+	end
+	if #nonSwap > 0 then
+		return arr(nonSwap)
+	end
+	return arr(swapSlots)
+end
+
+local function resolveTargetSlotForItem(item, explicitSlot, preferEmpty)
+	if type(explicitSlot) == "string" and explicitSlot ~= "" then
+		local slot = build.itemsTab.slots[explicitSlot]
+		if not slot then
+			error("Unknown slot: " .. explicitSlot)
+		end
+		return slot
+	end
+
+	local primarySlotName = item.GetPrimarySlot and item:GetPrimarySlot() or nil
+	local emptyPrimary, emptyOther, fallbackNonSwap, fallbackAny
+	for _, slot in ipairs(build.itemsTab.orderedSlots or {}) do
+		if not slot.nodeId and slot:IsShown() and build.itemsTab:IsItemValidForSlot(item, slot.slotName) then
+			local isSwap = slot.slotName:find("Swap", 1, true) ~= nil
+			if preferEmpty and slot.selItemId == 0 and not isSwap then
+				if primarySlotName and slot.slotName == primarySlotName then
+					emptyPrimary = slot
+					break
+				elseif not emptyOther then
+					emptyOther = slot
+				end
+			end
+			if not isSwap and not fallbackNonSwap then
+				fallbackNonSwap = slot
+			end
+			if not fallbackAny then
+				fallbackAny = slot
+			end
+		end
+	end
+
+	local primarySlot = primarySlotName and build.itemsTab.slots[primarySlotName] or nil
+	if primarySlot and not primarySlot.nodeId and primarySlot:IsShown() and build.itemsTab:IsItemValidForSlot(item, primarySlot.slotName) then
+		return emptyPrimary or emptyOther or primarySlot
+	end
+	return emptyPrimary or emptyOther or fallbackNonSwap or fallbackAny
+end
+
 handlers.import_item = function(params)
 	if not params or type(params.rawText) ~= "string" or params.rawText == "" then
 		error("rawText is required")
@@ -1251,29 +1306,25 @@ handlers.import_item = function(params)
 
 	local equip = params.equip ~= false
 	local explicitSlot = (type(params.slotName) == "string" and params.slotName ~= "") and params.slotName or nil
-	local noAutoEquip = (not equip) or (explicitSlot ~= nil)
 
-	build.itemsTab:AddDisplayItem(noAutoEquip)
+	-- Always add without PoB's empty-slot-only auto-equip so we handle slot selection consistently
+	build.itemsTab:AddDisplayItem(true)
 
-	if equip and explicitSlot then
-		local slot = build.itemsTab.slots[explicitSlot]
-		if not slot then
-			error("Unknown slot: " .. explicitSlot)
+	local equippedSlot = ""
+	if equip then
+		local targetSlot = resolveTargetSlotForItem(newItem, explicitSlot, true)
+		if targetSlot then
+			targetSlot:SetSelItemId(newItem.id)
+			build.itemsTab:PopulateSlots()
+			build.itemsTab:AddUndoState()
+			build.buildFlag = true
+			equippedSlot = targetSlot.slotName
 		end
-		slot:SetSelItemId(newItem.id)
-		build.itemsTab:PopulateSlots()
-		build.itemsTab:AddUndoState()
-		build.buildFlag = true
 	end
 
 	recalc()
-	local equippedSlot = ""
-	if equip then
-		if explicitSlot and build.itemsTab.slots[explicitSlot] and build.itemsTab.slots[explicitSlot].selItemId == newItem.id then
-			equippedSlot = explicitSlot
-		else
-			equippedSlot = findEquippedSlotForItemId(newItem.id)
-		end
+	if equip and equippedSlot == "" then
+		equippedSlot = findEquippedSlotForItemId(newItem.id)
 	end
 	local after = extractStats()
 	local delta = computeDelta(before, after)
@@ -1286,6 +1337,71 @@ handlers.import_item = function(params)
 		after = after,
 		delta = delta,
 		xml = exportXml(),
+	}
+end
+
+handlers.compare_item = function(params)
+	local itemId = params and tonumber(params.itemId)
+	if not itemId then
+		error("itemId is required")
+	end
+	local item = build.itemsTab and build.itemsTab.items and build.itemsTab.items[itemId]
+	if not item then
+		error("Item not found: " .. tostring(itemId))
+	end
+
+	local explicitSlot = (type(params.slotName) == "string" and params.slotName ~= "") and params.slotName or nil
+	local candidateSlots = listValidSlotsForItem(item)
+	local targetSlot = resolveTargetSlotForItem(item, explicitSlot, false)
+	if not targetSlot then
+		error("No valid equipment slot found for item: " .. tostring(itemId))
+	end
+
+	local before = extractStats()
+	local prevTargetItemId = targetSlot.selItemId or 0
+	local currentItemObj = prevTargetItemId > 0 and build.itemsTab.items[prevTargetItemId] or nil
+	local currentItem = currentItemObj and extractItem(currentItemObj, targetSlot.slotName) or json.null
+
+	-- Snapshot any other slots that currently hold itemId so rollback is exact
+	local displacedSlots = {}
+	for _, slot in pairs(build.itemsTab.slots) do
+		if slot ~= targetSlot and slot.selItemId == itemId then
+			displacedSlots[#displacedSlots + 1] = slot
+		end
+	end
+
+	local after, candidateExtracted
+	local okCompare, compareErr = pcall(function()
+		for _, slot in ipairs(displacedSlots) do
+			slot:SetSelItemId(0)
+		end
+		targetSlot:SetSelItemId(itemId)
+		build.itemsTab:PopulateSlots()
+		recalc()
+		after = extractStats()
+		candidateExtracted = extractItem(item, targetSlot.slotName)
+	end)
+
+	-- Always roll back so compare never mutates the active build
+	targetSlot:SetSelItemId(prevTargetItemId)
+	for _, slot in ipairs(displacedSlots) do
+		slot:SetSelItemId(itemId)
+	end
+	build.itemsTab:PopulateSlots()
+	recalc()
+
+	if not okCompare then
+		error(compareErr)
+	end
+
+	return {
+		item = candidateExtracted or extractItem(item, targetSlot.slotName),
+		currentItem = currentItem,
+		targetSlot = targetSlot.slotName,
+		candidateSlots = candidateSlots,
+		before = before,
+		after = after,
+		delta = computeDelta(before, after),
 	}
 end
 
