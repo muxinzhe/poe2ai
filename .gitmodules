@@ -1,3 +1,9 @@
 [submodule "thirdparty/PathOfBuilding-PoE2"]
 	path = thirdparty/PathOfBuilding-PoE2
 	url = https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2.git
+[submodule "thirdparty/PoeCharm2"]
+	path = thirdparty/PoeCharm2
+	url = https://github.com/chuanhsing/PoeCharm2.git
+[submodule "thirdparty/Exiled-Exchange-2"]
+	path = thirdparty/Exiled-Exchange-2
+	url = https://github.com/Kvan7/Exiled-Exchange-2.git

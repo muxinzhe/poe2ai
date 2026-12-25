@@ -5,6 +5,12 @@
   "description": "Path of Exile 2 BD Builder & Calculator powered by headless PathOfBuilding-PoE2",
   "scripts": {
     "setup:runtime": "./scripts/setup_runtime.sh",
+    "setup:i18n": "./scripts/setup_i18n.sh",
+    "extract:tree-assets": "python3 ./scripts/extract_tree_assets.py",
+    "sync:data": "./scripts/sync_data.sh",
+    "audit:i18n": "tsx scripts/audit_translations.mts",
+    "compile:i18n": "tsx scripts/compile_localization.mts",
+    "test:localization": "npm run compile:i18n && ./scripts/run_headless.sh engine/test_localization.lua",
     "verify:headless": "./scripts/run_headless.sh scripts/verify_headless.lua",
     "dev:server": "npm --workspace=server run dev",
     "dev:web": "npm --workspace=web run dev",

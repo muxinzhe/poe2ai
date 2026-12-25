@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Router } from 'express';
-import type { StoredBuildDetail } from '../../../shared/types.js';
+import type { StoredBuildDetail, GemReference } from '../../../shared/types.js';
 import { HttpError, singleParam } from '../httpError.js';
 import { resolvePoe2BuildPlannerDir } from '../paths.js';
 import { decodeBuildCode, encodeBuildCode, fetchBuildFromUrl } from '../services/importers.js';
@@ -21,6 +21,12 @@ function sanitizeFilename(name: string, ext: string): string {
     .trim();
   const safeBase = base.length > 0 ? base : 'build';
   return safeBase.toLowerCase().endsWith(ext.toLowerCase()) ? safeBase : `${safeBase}${ext}`;
+}
+
+function isGemReference(value: unknown): value is GemReference {
+  if (!value || typeof value !== 'object') return false;
+  const ref = value as GemReference;
+  return Number.isInteger(ref.groupIndex) && ref.groupIndex > 0 && Number.isInteger(ref.gemIndex) && ref.gemIndex > 0;
 }
 
 export function createBuildsRouter(
@@ -62,7 +68,7 @@ export function createBuildsRouter(
           loaded.xml,
         );
         session.activeBuildId = saved.meta.id;
-        return { meta: saved.meta, state: loaded.state, xml: saved.xml };
+        return { meta: saved.meta, state: session.enrichState(loaded.state), xml: saved.xml };
       });
 
       res.status(201).json(detail);
@@ -98,7 +104,7 @@ export function createBuildsRouter(
           loaded.xml,
         );
         session.activeBuildId = saved.meta.id;
-        return { meta: saved.meta, state: loaded.state, xml: saved.xml };
+        return { meta: saved.meta, state: session.enrichState(loaded.state), xml: saved.xml };
       });
 
       res.status(201).json(detail);
@@ -137,7 +143,7 @@ export function createBuildsRouter(
         session.activeBuildId = saved.meta.id;
         return {
           meta: saved.meta,
-          state: imported.state,
+          state: session.enrichState(imported.state),
           xml: saved.xml,
           warnings: imported.warnings ?? [],
         };
@@ -188,7 +194,7 @@ export function createBuildsRouter(
           created.xml,
         );
         session.activeBuildId = saved.meta.id;
-        return { meta: saved.meta, state: created.state, xml: saved.xml };
+        return { meta: saved.meta, state: session.enrichState(created.state), xml: saved.xml };
       });
 
       res.status(201).json(detail);
@@ -202,7 +208,7 @@ export function createBuildsRouter(
       const detail: StoredBuildDetail = await session.withLock(async () => {
         const { record, loaded } = await session.ensureActiveBuild(id);
         const state = loaded ? loaded.state : await session.pobClient.getState();
-        return { meta: record.meta, state, xml: record.xml };
+        return { meta: record.meta, state: session.enrichState(state), xml: record.xml };
       });
       res.json(detail);
     }),
@@ -250,7 +256,7 @@ export function createBuildsRouter(
         const copy = await session.storage.duplicate(id);
         const loaded = await session.pobClient.loadXml({ xml: copy.xml, name: copy.meta.name });
         session.activeBuildId = copy.meta.id;
-        return { meta: copy.meta, state: loaded.state, xml: copy.xml };
+        return { meta: copy.meta, state: session.enrichState(loaded.state), xml: copy.xml };
       });
       res.status(201).json(detail);
     }),
@@ -392,12 +398,20 @@ export function createBuildsRouter(
     '/:id/passives/toggle',
     asyncHandler(async (req, res) => {
       const id = singleParam(req.params.id);
-      const nodeId = (req.body as { nodeId?: unknown } | undefined)?.nodeId;
+      const body = (req.body ?? {}) as { nodeId?: unknown; allocMode?: unknown };
+      const nodeId = body.nodeId;
       if (typeof nodeId !== 'number' || !Number.isInteger(nodeId)) {
         throw new HttpError(400, 'nodeId must be an integer');
       }
+      let allocMode: number | undefined;
+      if (body.allocMode !== undefined) {
+        if (body.allocMode !== 0 && body.allocMode !== 1 && body.allocMode !== 2) {
+          throw new HttpError(400, 'allocMode must be 0, 1, or 2');
+        }
+        allocMode = body.allocMode;
+      }
       const detail = await session.mutateBuild(id, () =>
-        session.pobClient.togglePassive({ nodeId }),
+        session.pobClient.togglePassive({ nodeId, ...(allocMode !== undefined ? { allocMode } : {}) }),
       );
       res.json(detail);
     }),
@@ -450,6 +464,25 @@ export function createBuildsRouter(
     }),
   );
 
+  router.post('/:id/calculation', asyncHandler(async (req, res) => {
+    const { output, enabledSkills } = req.body ?? {};
+    if (!isGemReference(output) || !Array.isArray(enabledSkills) || enabledSkills.length > 2000 || !enabledSkills.every(isGemReference)) {
+      throw new HttpError(400, 'output and enabledSkills must contain valid gem references');
+    }
+    if (!enabledSkills.some(ref => ref.groupIndex === output.groupIndex && ref.gemIndex === output.gemIndex)) {
+      throw new HttpError(400, 'The output skill must be enabled');
+    }
+    res.json(await session.mutateBuild(singleParam(req.params.id), () =>
+      session.pobClient.configureCalculation({ output, enabledSkills })));
+  }));
+
+  router.post('/:id/skills/remove-gem', asyncHandler(async (req, res) => {
+    if (!isGemReference(req.body)) throw new HttpError(400, 'Valid groupIndex and gemIndex are required');
+    const { groupIndex, gemIndex } = req.body;
+    res.json(await session.mutateBuild(singleParam(req.params.id), () =>
+      session.pobClient.removeGem({ groupIndex, gemIndex })));
+  }));
+
   router.post(
     '/:id/skills/add',
     asyncHandler(async (req, res) => {
@@ -494,16 +527,21 @@ export function createBuildsRouter(
           statsPreview: buildStatsPreview(imported.state),
         });
         session.activeBuildId = updated.meta.id;
+        const enrichedState = session.enrichState(imported.state);
+        const enrichedItem =
+          enrichedState.equippedItems[imported.equippedSlot] ??
+          enrichedState.itemPool.find((it) => it.id === imported.item.id) ??
+          imported.item;
         return {
-          item: imported.item,
+          item: enrichedItem,
           equippedSlot: imported.equippedSlot,
-          state: imported.state,
+          state: enrichedState,
           before: imported.before,
           after: imported.after,
           delta: imported.delta,
           build: {
             meta: updated.meta,
-            state: imported.state,
+            state: enrichedState,
             xml: updated.xml,
           },
         };

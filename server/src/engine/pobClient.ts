@@ -2,6 +2,8 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import path from 'node:path';
 import type {
   BuildState,
+  CalculationSelection,
+  GemReference,
   BuildStatsSummary,
   GemCatalogEntry,
   ItemInfo,
@@ -61,7 +63,7 @@ export interface IPobClient {
   getState(params?: { includeXml?: boolean }): Promise<BuildState>;
   setLevel(params: { level: number }): Promise<BuildMutationResult>;
   setMainSkill(params: { index: number }): Promise<BuildMutationResult>;
-  togglePassive(params: { nodeId: number }): Promise<BuildMutationResult>;
+  togglePassive(params: { nodeId: number; allocMode?: number }): Promise<BuildMutationResult>;
   importItem(params: {
     rawText: string;
     slotName?: string;
@@ -75,6 +77,8 @@ export interface IPobClient {
     gemIndex: number;
     enabled: boolean;
   }): Promise<BuildMutationResult>;
+  configureCalculation(params: CalculationSelection): Promise<BuildMutationResult>;
+  removeGem(params: GemReference): Promise<BuildMutationResult>;
   addSocketGroup(params: { pasteText: string }): Promise<BuildMutationResult>;
   getTreeData(): Promise<PassiveTreeData>;
   getGemCatalog(params?: { query?: string; limit?: number }): Promise<GemCatalogEntry[]>;
@@ -505,7 +509,7 @@ export class PobClient implements IPobClient {
     return this.call('set_main_skill', params);
   }
 
-  togglePassive(params: { nodeId: number }): Promise<BuildMutationResult> {
+  togglePassive(params: { nodeId: number; allocMode?: number }): Promise<BuildMutationResult> {
     return this.call('toggle_passive', params);
   }
 
@@ -535,6 +539,14 @@ export class PobClient implements IPobClient {
     enabled: boolean;
   }): Promise<BuildMutationResult> {
     return this.call('toggle_gem', params);
+  }
+
+  configureCalculation(params: CalculationSelection): Promise<BuildMutationResult> {
+    return this.call('configure_calculation', { ...params });
+  }
+
+  removeGem(params: GemReference): Promise<BuildMutationResult> {
+    return this.call('remove_gem', { ...params });
   }
 
   addSocketGroup(params: { pasteText: string }): Promise<BuildMutationResult> {

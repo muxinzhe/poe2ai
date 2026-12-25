@@ -6,6 +6,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import type {
   BuildState,
+  CalculationSelection,
   BuildStatsSummary,
   GemCatalogEntry,
   PassiveTreeData,
@@ -206,6 +207,13 @@ class MockPobClient implements IPobClient {
   async toggleGem() {
     return { state: this.currentState, xml: this.currentXml };
   }
+  async configureCalculation(selection: CalculationSelection) {
+    this.currentState.calculationOutput = selection.output;
+    return { state: this.currentState, xml: this.currentXml };
+  }
+  async removeGem() {
+    return { state: this.currentState, xml: this.currentXml };
+  }
   async addSocketGroup() {
     return { state: this.currentState, xml: this.currentXml };
   }
@@ -324,13 +332,13 @@ describe('Express API routes', () => {
 
     const lookup = await api<{ name: string; url: string }>('GET', '/api/poe2db/lookup?kind=gem&name=Spark');
     assert.equal(lookup.status, 200);
-    assert.equal(lookup.data.url, 'https://poe2db.tw/us/Spark');
+    assert.equal(lookup.data.url, 'https://poe2db.tw/tw/Spark');
 
     const batch = await api<Record<string, { url: string }>>('POST', '/api/poe2db/batch', {
       items: [{ kind: 'item', name: 'Astramentis' }],
     });
     assert.equal(batch.status, 200);
-    assert.equal(batch.data['item:astramentis'].url, 'https://poe2db.tw/us/Astramentis');
+    assert.equal(batch.data['item:astramentis'].url, 'https://poe2db.tw/tw/Astramentis');
   });
 
   it('manages builds, auto-switches activeBuildId, mutates, imports, and exports safely', async () => {
@@ -372,6 +380,18 @@ describe('Express API routes', () => {
       enabled: false,
     });
     await api('POST', `/api/builds/${b1.data.meta.id}/skills/add`, { pasteText: 'Spark' });
+    const output = { groupIndex: 1, gemIndex: 2 };
+    const configured = await api<{ state: BuildState }>('POST', `/api/builds/${b1.data.meta.id}/calculation`, {
+      output, enabledSkills: [output],
+    });
+    assert.equal(configured.status, 200);
+    assert.deepEqual(configured.data.state.calculationOutput, output);
+    for (const body of [{ output, enabledSkills: [] }, { output, enabledSkills: [null] },
+      { output: { groupIndex: 0, gemIndex: 1 }, enabledSkills: [output] }]) {
+      assert.equal((await api('POST', `/api/builds/${b1.data.meta.id}/calculation`, body)).status, 400);
+    }
+    assert.equal((await api('POST', `/api/builds/${b1.data.meta.id}/skills/remove-gem`, output)).status, 200);
+    assert.equal((await api('POST', `/api/builds/${b1.data.meta.id}/skills/remove-gem`, { groupIndex: 1, gemIndex: 0 })).status, 400);
 
     const itemRes = await api<{ delta: { combinedDPS: number }; build: { meta: { id: string } } }>(
       'POST',

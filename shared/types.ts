@@ -58,19 +58,47 @@ export interface StatDelta {
   totalEHP: number;
 }
 
+export interface GemReference {
+  groupIndex: number;
+  gemIndex: number;
+}
+
+export interface CalculationSelection {
+  output: GemReference;
+  enabledSkills: GemReference[];
+}
+
 export interface GemInfo {
   index: number;
   name: string;
+  nameCn?: string;
   gemId?: string;
   skillId?: string;
   level: number;
   quality: number;
   enabled: boolean;
   isSupport: boolean;
+  /** Generated equipment/passive skills must be removed at their source. */
+  removable?: boolean;
   color: 'red' | 'green' | 'blue' | 'white';
   tags: string[];
+  tagsCn?: string[];
   description?: string;
+  descriptionCn?: string;
   statText?: string[];
+  statTextCn?: string[];
+  statSections?: Array<{
+    label: string;
+    labelCn?: string;
+    lines: string[];
+    linesCn?: string[];
+    /** Complete localized rendering; line count need not equal the English text. */
+    displayLines?: string[];
+    scope?: string;
+    stats?: Record<string, number | { min: number; max: number }>;
+    descriptors?: Array<{ key: string; stats: string[]; translated: boolean; origin?: string }>;
+    packId?: string;
+  }>;
   iconUrl?: string;
 }
 
@@ -86,18 +114,46 @@ export interface SkillGroupInfo {
 
 export type ItemRarity = 'NORMAL' | 'MAGIC' | 'RARE' | 'UNIQUE' | 'RELIC' | 'UNKNOWN';
 
+export interface ItemModifierDetail {
+  rawText: string;
+  text: string;
+  bonded: boolean;
+  sourceType?: string;
+  disabled?: boolean;
+  /** Only supplied when the item was evaluated in an equipped slot. */
+  conditionMet?: boolean;
+  translatedBody?: string;
+  displayText?: string;
+  schema?: string;
+  packId?: string;
+  translationSource?: 'schema' | 'text-fallback' | 'original';
+}
+
 export interface ItemInfo {
   id: number;
   name: string;
+  nameCn?: string;
   baseName: string;
+  baseNameCn?: string;
   type: string;
+  typeCn?: string;
   rarity: ItemRarity;
   slot?: string;
   raw: string;
   implicitMods: string[];
+  implicitModsCn?: string[];
   explicitMods: string[];
+  explicitModsCn?: string[];
   enchantMods: string[];
+  enchantModsCn?: string[];
   runeMods: string[];
+  runeModsCn?: string[];
+  modifierDetails?: {
+    implicit: ItemModifierDetail[];
+    explicit: ItemModifierDetail[];
+    enchant: ItemModifierDetail[];
+    rune: ItemModifierDetail[];
+  };
   corrupted: boolean;
   itemLevel?: number;
   quality?: number;
@@ -107,13 +163,18 @@ export interface ItemInfo {
 export interface BuildState {
   buildName: string;
   className: string;
+  classNameCn?: string;
   ascendClassName: string;
+  ascendClassNameCn?: string;
   classId: number;
   ascendClassId: number;
   level: number;
   treeVersion: string;
   mainSocketGroup: number;
+  calculationOutput?: GemReference;
   allocatedNodeIds: number[];
+  /** Weapon-set allocation mode for non-global allocated nodes: nodeId -> 1 (Weapon Set 1) or 2 (Weapon Set 2). */
+  allocatedNodeModes?: Record<number, number>;
   stats: BuildStatsSummary;
   skillGroups: SkillGroupInfo[];
   equippedItems: Record<string, ItemInfo>; // slotName -> ItemInfo
@@ -158,15 +219,19 @@ export interface StoredBuildDetail {
 
 // Passive Tree Graph (exported from PoB-PoE2 PassiveTree)
 export interface PassiveTreeNode {
+  translationSource?: 'catalogue';
   id: number;
   stringId?: string;
   name: string;
+  nameCn?: string;
   x: number;
   y: number;
   type: 'normal' | 'notable' | 'keystone' | 'jewel' | 'ascendancy' | 'classStart' | 'mastery';
   ascendancyName?: string;
+  ascendancyNameCn?: string;
   isAscendancyStart?: boolean;
   stats: string[];
+  statsCn?: string[];
   icon?: string;
   connections: number[];
 }
@@ -174,10 +239,12 @@ export interface PassiveTreeNode {
 export interface PassiveTreeClass {
   id: number;
   name: string;
+  nameCn?: string;
   startNodeId?: number;
   ascendancies: Array<{
     id: number;
     name: string;
+    nameCn?: string;
     internalId?: string;
   }>;
 }
@@ -237,37 +304,37 @@ export interface Poe2DbEnrichment {
 export interface GemCatalogEntry {
   id: string;
   name: string;
+  nameCn?: string;
   isSupport: boolean;
   color: 'red' | 'green' | 'blue' | 'white';
   tags: string[];
+  tagsCn?: string[];
   description?: string;
   maxLevel: number;
 }
 
 // Frontend View Component Prop Contracts (shared between App shell and domain views)
 export interface PassiveTreeViewProps {
+  buildId?: string;
   treeData: PassiveTreeData | null;
   treeLoading: boolean;
   allocatedNodeIds: number[];
+  allocatedNodeModes?: Record<number, number>;
   classId: number;
   ascendClassId: number;
   className: string;
   ascendClassName: string;
   busy?: boolean;
-  onToggleNode: (nodeId: number) => Promise<void> | void;
+  onToggleNode: (nodeId: number, allocMode?: number) => Promise<void> | void;
   onLookupPoe2Db?: (kind: 'passive', name: string) => Promise<Poe2DbEnrichment | null>;
 }
 
 export interface SkillsViewProps {
   skillGroups: SkillGroupInfo[];
-  mainSocketGroup: number;
   busy?: boolean;
-  onSelectMainSkill: (groupIndex: number) => Promise<void> | void;
-  onToggleGroup: (groupIndex: number, enabled: boolean) => Promise<void> | void;
-  onToggleGem: (groupIndex: number, gemIndex: number, enabled: boolean) => Promise<void> | void;
+  onRemoveGem: (groupIndex: number, gemIndex: number) => Promise<void> | void;
   onAddSocketGroup: (pasteText: string) => Promise<void> | void;
   onLookupPoe2Db: (kind: 'gem', name: string) => Promise<Poe2DbEnrichment | null>;
-  onBatchLookupPoe2Db: (items: Array<{ kind: 'gem' | 'item' | 'passive'; name: string }>) => Promise<Record<string, Poe2DbEnrichment>>;
   onSearchGemCatalog: (query: string) => Promise<GemCatalogEntry[]>;
 }
 

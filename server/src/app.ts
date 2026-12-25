@@ -11,12 +11,17 @@ import { BuildSession } from './routes/session.js';
 import type { Poe2DbService } from './services/poe2db.js';
 import type { PoeAuthService } from './services/poeAuth.js';
 import type { BuildStorage } from './services/storage.js';
+import type { TranslatorService } from './services/translator.js';
+import type { IconCatalogService } from './services/iconCatalog.js';
 
 export interface AppDependencies {
   pobClient: IPobClient;
   storage: BuildStorage;
   poeAuth: PoeAuthService;
   poe2db: Poe2DbService;
+  translator?: TranslatorService;
+  iconCatalog?: IconCatalogService;
+  treeAssetsDir?: string;
   fetchFn?: typeof fetch;
   buildPlannerDir?: string;
   webDistDir?: string;
@@ -28,9 +33,25 @@ export function createApp(deps: AppDependencies): Express {
   app.use(cors());
   app.use(express.json({ limit: '10mb' }));
 
-  const session = new BuildSession(deps.pobClient, deps.storage, deps.poeAuth);
+  const session = new BuildSession(
+    deps.pobClient,
+    deps.storage,
+    deps.poeAuth,
+    deps.translator,
+    deps.iconCatalog,
+  );
 
-  app.use('/api', createMetaRouter(deps.pobClient, deps.poe2db));
+  if (deps.treeAssetsDir) {
+    app.use(
+      '/api/tree-assets',
+      express.static(deps.treeAssetsDir, {
+        maxAge: '7d',
+        fallthrough: true,
+      }),
+    );
+  }
+
+  app.use('/api', createMetaRouter(deps.pobClient, deps.poe2db, deps.translator));
   app.use('/api/auth/poe', createAuthRouter(deps.poeAuth, session));
   app.use(
     '/api/builds',

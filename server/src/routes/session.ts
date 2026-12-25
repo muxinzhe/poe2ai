@@ -1,8 +1,10 @@
-import type { StoredBuildDetail } from '../../../shared/types.js';
+import type { BuildState, StoredBuildDetail } from '../../../shared/types.js';
 import type { BuildMutationResult, IPobClient } from '../engine/pobClient.js';
 import { HttpError } from '../httpError.js';
 import type { PoeAuthService } from '../services/poeAuth.js';
 import { buildStatsPreview, type BuildStorage, type StoredBuildRecord } from '../services/storage.js';
+import type { TranslatorService } from '../services/translator.js';
+import type { IconCatalogService } from '../services/iconCatalog.js';
 
 export class BuildSession {
   activeBuildId: string | null = null;
@@ -12,7 +14,15 @@ export class BuildSession {
     readonly pobClient: IPobClient,
     readonly storage: BuildStorage,
     readonly poeAuth: PoeAuthService,
+    readonly translator?: TranslatorService,
+    readonly iconCatalog?: IconCatalogService,
   ) {}
+
+  enrichState(state: BuildState): BuildState {
+    let out = this.translator ? this.translator.enrichBuildState(state) : state;
+    out = this.iconCatalog ? this.iconCatalog.enrichBuildState(out) : out;
+    return out;
+  }
 
   withLock<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.lock.then(fn, fn);
@@ -62,7 +72,7 @@ export class BuildSession {
       this.activeBuildId = updated.meta.id;
       return {
         meta: updated.meta,
-        state: result.state,
+        state: this.enrichState(result.state),
         xml: updated.xml,
       };
     });
@@ -83,6 +93,7 @@ export class BuildSession {
     const realm = options.realm?.trim() || 'poe2';
 
     const payload = await this.poeAuth.fetchCharacter(characterName, realm);
+    this.iconCatalog?.ingestCharacterPayload(payload);
     const status = await this.poeAuth.getStatus();
     const charObj = (payload.character && typeof payload.character === 'object'
       ? payload.character
@@ -137,7 +148,7 @@ export class BuildSession {
       this.activeBuildId = saved.meta.id;
       return {
         meta: saved.meta,
-        state: imported.state,
+        state: this.enrichState(imported.state),
         xml: saved.xml,
       };
     });

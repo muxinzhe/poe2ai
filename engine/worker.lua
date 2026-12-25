@@ -44,6 +44,10 @@ if type(ConPrintTable) == "function" then
 end
 
 local BuildExportPoE2 = require("Modules.BuildExportPoE2")
+local repoRoot = assert(arg[0]:match("^(.*)/engine/worker%.lua$"), "worker path must be absolute")
+local createLocalizedDescriber = dofile(repoRoot .. "/engine/localized_describer.lua")
+local locale = createLocalizedDescriber(arg[1] or (repoRoot .. "/data/localization/zh-rTW.json"))
+if not locale.available then writeStderr("[localization] No compatible descriptor pack; using text fallback") end
 
 -- JSON helpers
 local ARRAY_META = { __jsontype = "array" }
@@ -87,9 +91,9 @@ local function stripColorCodes(s)
 		return ""
 	end
 	local out = tostring(s)
-	-- PoB hex color codes are ^xRRGGBB (6 hex digits; some upstream patterns match 7)
-	out = out:gsub("%^x%x%x%x%x%x%x%x", "")
-	out = out:gsub("%^x%x%x%x%x%x", "")
+	-- Consume exactly six hex digits: seven eats the next A-F/digit in the
+	-- actual text, while five leaves a stray color digit in the stat line.
+	out = out:gsub("%^x" .. string.rep("%x", 6), "")
 	out = out:gsub("%^[0-9]", "")
 	out = out:gsub("^%s+", ""):gsub("%s+$", "")
 	return out
@@ -221,10 +225,11 @@ local VALID_RARITIES = {
 	RELIC = "RELIC",
 }
 
-local function extractModLines(modLines)
-	local out = {}
+local function extractModLines(modLines, item, slotName)
+	local out, details = {}, {}
+	local previous
 	if type(modLines) ~= "table" then
-		return arr(out)
+		return arr(out), arr(details)
 	end
 	for _, modLine in ipairs(modLines) do
 		local line
@@ -244,15 +249,68 @@ local function extractModLines(modLines)
 		if line then
 			local cleaned = stripColorCodes(line)
 			if cleaned ~= "" then
-				out[#out + 1] = cleaned
+				-- PoB's fractional statOrder identifies continuation lines of one
+				-- logical modifier. Preserve that boundary instead of exporting
+				-- two unrelated stats (each with a duplicate display prefix).
+				local continuation = type(modLine) == "table" and previous
+					and type(modLine.order) == "number" and type(previous.order) == "number"
+					and modLine.order > previous.order
+					and math.floor(modLine.order) == math.floor(previous.order)
+					and modLine.bonded == previous.bonded
+					and modLine.augmentType == previous.augmentType
+					and modLine.disabled == previous.disabled
+					and modLine.fromIdolUnlockSource == previous.fromIdolUnlockSource
+				local raw = stripColorCodes(type(modLine) == "table" and modLine.line or modLine)
+				if continuation then
+					if modLine.bonded then
+						cleaned = cleaned:gsub("^Bonded:%s*", "")
+						raw = raw:gsub("^Bonded:%s*", "")
+					end
+					out[#out] = out[#out] .. "\n" .. cleaned
+					details[#details].rawText = details[#details].rawText .. "\n" .. raw
+				else
+					out[#out + 1] = cleaned
+					local detail = { rawText = raw, bonded = type(modLine) == "table" and modLine.bonded == true or false }
+					if type(modLine) == "table" then
+						detail.sourceType = modLine.augmentType
+						detail.disabled = modLine.disabled == true
+						if detail.bonded and slotName and not slotName:find("Swap", 1, true) then
+							detail.conditionMet = item.activeBondedState == "all" or
+								(item.activeBondedState == "idol" and modLine.augmentType == "Idol" and not modLine.fromIdolUnlockSource) or false
+						end
+					end
+					details[#details + 1] = detail
+				end
+				previous = type(modLine) == "table" and modLine or nil
 			end
 		end
 	end
-	return arr(out)
+	for index, detail in ipairs(details) do
+		detail.text = out[index]
+		if locale.available then
+			local raw, formatted = detail.rawText, detail.text
+			if detail.bonded then
+				raw = raw:gsub("^Bonded:%s*", "")
+				formatted = formatted:gsub("^Bonded:%s*", "")
+			end
+			local body, schema = locale.item(raw, formatted)
+			if body then
+				detail.translatedBody = body
+				detail.schema = schema
+				detail.translationSource = "schema"
+				detail.packId = locale.packId
+			end
+		end
+	end
+	return arr(out), arr(details)
 end
 
 local function extractItem(item, slotName)
 	local rarityRaw = tostring(item.rarity or ""):upper()
+	local implicit, implicitDetails = extractModLines(item.implicitModLines, item, slotName)
+	local explicit, explicitDetails = extractModLines(item.explicitModLines, item, slotName)
+	local enchant, enchantDetails = extractModLines(item.enchantModLines, item, slotName)
+	local rune, runeDetails = extractModLines(item.runeModLines, item, slotName)
 	local info = {
 		id = safeNum(item.id),
 		name = stripColorCodes(item.name or item.baseName or "Unknown Item"),
@@ -260,10 +318,11 @@ local function extractItem(item, slotName)
 		type = stripColorCodes(item.type or (item.base and item.base.type) or ""),
 		rarity = VALID_RARITIES[rarityRaw] or "UNKNOWN",
 		raw = tostring(item.raw or ""),
-		implicitMods = extractModLines(item.implicitModLines),
-		explicitMods = extractModLines(item.explicitModLines),
-		enchantMods = extractModLines(item.enchantModLines),
-		runeMods = extractModLines(item.runeModLines),
+		implicitMods = implicit,
+		explicitMods = explicit,
+		enchantMods = enchant,
+		runeMods = rune,
+		modifierDetails = { implicit = implicitDetails, explicit = explicitDetails, enchant = enchantDetails, rune = runeDetails },
 		corrupted = item.corrupted == true,
 	}
 	if slotName and slotName ~= "" then
@@ -343,12 +402,11 @@ local function extractSkillGroups()
 			if grantedEffect and grantedEffect.support then
 				isSupport = true
 			end
-			local name = stripColorCodes(
-				gem.nameSpec
-				or (gemData and gemData.name)
-				or (grantedEffect and grantedEffect.name)
-				or "Unknown Gem"
-			)
+			local name = ""
+			for _, candidate in ipairs({ gem.nameSpec or "", (gemData and gemData.name) or "", (grantedEffect and grantedEffect.name) or "", "Unknown Gem" }) do
+				name = stripColorCodes(candidate)
+				if name ~= "" then break end
+			end
 			local gemInfo = {
 				index = gemIdx,
 				name = name,
@@ -356,6 +414,7 @@ local function extractSkillGroups()
 				quality = safeNum(gem.quality),
 				enabled = gem.enabled ~= false,
 				isSupport = isSupport,
+				removable = not (gemIdx == 1 and (group.source or group.sourceItem or group.sourceNode)),
 				color = resolveGemColor(gemData, grantedEffect),
 				tags = extractGemTags(gemData, grantedEffect),
 			}
@@ -372,19 +431,45 @@ local function extractSkillGroups()
 			if grantedEffect and type(grantedEffect.description) == "string" and grantedEffect.description ~= "" then
 				gemInfo.description = stripColorCodes(grantedEffect.description)
 			end
-			local statText = {}
-			if grantedEffect and type(grantedEffect.statDescriptionList) == "table" then
-				for _, line in ipairs(grantedEffect.statDescriptionList) do
-					if type(line) == "string" then
-						local cleaned = stripColorCodes(line)
-						if cleaned ~= "" then
-							statText[#statText + 1] = cleaned
+			local statText, statSections = {}, {}
+			if grantedEffect and build and build.data and build.data.describeStats and calcLib and calcLib.buildSkillInstanceStats then
+				for _, statSet in ipairs(grantedEffect.statSets or {}) do
+					local sectionLines = {}
+					local displayLines, descriptorTrace
+					local okStats, stats = pcall(calcLib.buildSkillInstanceStats, gem, grantedEffect, statSet)
+					if okStats and type(stats) == "table" and locale.available then
+						displayLines, descriptorTrace = locale.describe(stats, statSet.statDescriptionScope)
+					end
+					if okStats and type(stats) == "table" then
+						local okDesc, descriptions = pcall(build.data.describeStats, copyTable(stats), statSet.statDescriptionScope)
+						if okDesc and type(descriptions) == "table" then
+							for _, line in ipairs(descriptions) do
+								if type(line) == "string" then
+									local cleaned = stripColorCodes(line)
+									if cleaned ~= "" then
+										statText[#statText + 1] = cleaned
+										sectionLines[#sectionLines + 1] = cleaned
+									end
+								end
+							end
 						end
+					end
+					if #sectionLines > 0 then
+						local section = { label = stripColorCodes(statSet.label or ""), lines = arr(sectionLines),
+							scope = statSet.statDescriptionScope, stats = obj(stats) }
+						if displayLines then
+							for index, line in ipairs(displayLines) do displayLines[index] = stripColorCodes(line) end
+							section.displayLines = arr(displayLines)
+							section.descriptors = arr(descriptorTrace)
+							section.packId = locale.packId
+						end
+						statSections[#statSections + 1] = section
 					end
 				end
 			end
 			if #statText > 0 then
 				gemInfo.statText = arr(statText)
+				gemInfo.statSections = arr(statSections)
 			end
 			gems[#gems + 1] = gemInfo
 		end
@@ -409,17 +494,23 @@ local function extractSkillGroups()
 	return arr(groups)
 end
 
-local function extractAllocatedNodeIds()
+local function extractAllocatedNodes()
 	local ids = {}
+	local modes = {}
 	if build and build.spec and type(build.spec.allocNodes) == "table" then
-		for nodeId, _ in pairs(build.spec.allocNodes) do
+		for nodeId, node in pairs(build.spec.allocNodes) do
 			if type(nodeId) == "number" then
 				ids[#ids + 1] = nodeId
+				local specNode = (build.spec.nodes and build.spec.nodes[nodeId]) or node
+				local mode = type(specNode) == "table" and tonumber(specNode.allocMode) or 0
+				if mode and mode > 0 then
+					modes[tostring(nodeId)] = mode
+				end
 			end
 		end
 	end
 	table.sort(ids)
-	return arr(ids)
+	return arr(ids), obj(modes)
 end
 
 local function extractEquipment()
@@ -471,8 +562,20 @@ local function extractEquipment()
 	return obj(equippedItems), arr(itemPool)
 end
 
+local function calculationOutput()
+	local env = build.calcsTab and build.calcsTab.mainEnv
+	local main = env and env.player and env.player.mainSkill
+	local instance = main and main.activeEffect and main.activeEffect.srcInstance
+	for gi, group in ipairs(build.skillsTab.socketGroupList) do
+		for index, gem in ipairs(group.gemList or {}) do
+			if gem == instance then return { groupIndex = gi, gemIndex = index }, gem, main.activeEffect.grantedEffect.id end
+		end
+	end
+end
+
 local function extractState(includeXml)
 	local equippedItems, itemPool = extractEquipment()
+	local allocatedNodeIds, allocatedNodeModes = extractAllocatedNodes()
 	local spec = build and build.spec
 	local state = {
 		buildName = stripColorCodes((build and build.buildName) or ""),
@@ -483,7 +586,9 @@ local function extractState(includeXml)
 		level = math.max(1, safeNum(build and build.characterLevel)),
 		treeVersion = getTreeVersion(),
 		mainSocketGroup = math.max(1, safeNum(build and build.mainSocketGroup)),
-		allocatedNodeIds = extractAllocatedNodeIds(),
+		calculationOutput = calculationOutput(),
+		allocatedNodeIds = allocatedNodeIds,
+		allocatedNodeModes = allocatedNodeModes,
 		stats = extractStats(),
 		skillGroups = extractSkillGroups(),
 		equippedItems = equippedItems,
@@ -696,6 +801,14 @@ local function buildTreeData()
 			stats = arr(stats),
 			connections = arr(connections),
 		}
+		if locale.available then
+			local localized = locale.node(version, id, entry.name, stats)
+			if localized then
+				entry.nameCn = localized.nameCn
+				entry.statsCn = localized.statsCn and arr(localized.statsCn) or nil
+				entry.translationSource = "catalogue"
+			end
+		end
 		if node.stringId and node.stringId ~= "" then
 			entry.stringId = tostring(node.stringId)
 		end
@@ -1071,31 +1184,45 @@ handlers.toggle_passive = function(params)
 	if not node then
 		error("Unknown passive node ID: " .. tostring(nodeId))
 	end
+	local requestedMode = params and tonumber(params.allocMode) or 0
+	if requestedMode ~= 1 and requestedMode ~= 2 then
+		requestedMode = 0
+	end
 
-	if build.spec.allocNodes[nodeId] then
-		if not node.depends then
-			build.spec:BuildAllDependsAndPaths()
-		end
-		build.spec:DeallocNode(node)
-	else
-		if not node.path then
-			build.spec:BuildAllDependsAndPaths()
-		end
-		local ok = pcall(function()
-			build.spec:AllocNode(node)
-		end)
-		if not ok or not build.spec.allocNodes[nodeId] then
-			-- Fallback direct allocation when disconnected or missing parent assertions
-			node.alloc = true
-			node.allocMode = 0
-			if node.isAttribute then
-				build.spec:SwitchAttributeNode(node.id, build.spec.attributeIndex or 1)
-			elseif node.isMultipleChoiceVariant and not build.spec.hashOverrides[node.id] and node.options and node.options[1] then
-				build.spec:SwitchVariantNode(node.id, node.options[1].effectId)
+	local prevMode = build.spec.allocMode or 0
+	build.spec.allocMode = requestedMode
+
+	local okToggle, toggleErr = pcall(function()
+		if build.spec.allocNodes[nodeId] then
+			if not node.depends then
+				build.spec:BuildAllDependsAndPaths()
 			end
-			build.spec.allocNodes[node.id] = node
-			build.spec:BuildAllDependsAndPaths()
+			build.spec:DeallocNode(node)
+		else
+			if prevMode ~= requestedMode or not node.path then
+				build.spec:BuildAllDependsAndPaths()
+			end
+			local ok = pcall(function()
+				build.spec:AllocNode(node)
+			end)
+			if not ok or not build.spec.allocNodes[nodeId] then
+				-- Fallback direct allocation when disconnected or missing parent assertions
+				node.alloc = true
+				local globalOnly = node.ascendancyName or node.type == "Keystone" or node.type == "Socket" or node.containJewelSocket
+				node.allocMode = globalOnly and 0 or requestedMode
+				if node.isAttribute then
+					build.spec:SwitchAttributeNode(node.id, build.spec.attributeIndex or 1)
+				elseif node.isMultipleChoiceVariant and not build.spec.hashOverrides[node.id] and node.options and node.options[1] then
+					build.spec:SwitchVariantNode(node.id, node.options[1].effectId)
+				end
+				build.spec.allocNodes[node.id] = node
+				build.spec:BuildAllDependsAndPaths()
+			end
 		end
+	end)
+	build.spec.allocMode = prevMode
+	if not okToggle then
+		error(toggleErr)
 	end
 
 	recalc()
@@ -1265,6 +1392,109 @@ handlers.toggle_gem = function(params)
 	}
 end
 
+local function isSupportGem(gem)
+	local effect = gem.grantedEffect or (gem.gemData and gem.gemData.grantedEffect)
+	return effect and effect.support == true
+end
+
+local function requireGem(reference)
+	if type(reference) ~= "table" then error("Gem reference is required") end
+	local gi, index = reference.groupIndex, reference.gemIndex
+	if type(gi) ~= "number" or gi < 1 or gi % 1 ~= 0 or type(index) ~= "number" or index < 1 or index % 1 ~= 0 then
+		error("Gem indices must be positive integers")
+	end
+	local group = build.skillsTab.socketGroupList[gi]
+	local gem = group and group.gemList[index]
+	if not gem then error("Gem not found") end
+	return group, gem
+end
+
+local function selectOutputGem(group, gem, preferredEffect)
+	for index, entry in ipairs(build.skillsTab.socketGroupList) do
+		if entry == group then build.mainSocketGroup = index; break end
+	end
+	group.mainActiveSkill = 1
+	if build.controls.mainSocketGroup then build.controls.mainSocketGroup.selIndex = build.mainSocketGroup end
+	recalc()
+	local selectedIndex
+	for index, skill in ipairs(group.displaySkillList or {}) do
+		if skill.activeEffect and skill.activeEffect.srcInstance == gem then
+			selectedIndex = selectedIndex or index
+			if skill.activeEffect.grantedEffect.id == preferredEffect then selectedIndex = index; break end
+		end
+	end
+	if not selectedIndex then error("This gem has no calculable active skill in the current setup") end
+	group.mainActiveSkill, group.mainActiveSkillCalcs = selectedIndex, selectedIndex
+	recalc()
+end
+
+handlers.configure_calculation = function(params)
+	local outputGroup, outputGem = requireGem(params and params.output)
+	if isSupportGem(outputGem) then error("Output must be an active skill, not a support") end
+	if type(params.enabledSkills) ~= "table" then error("enabledSkills must be an array") end
+	local selected = {}
+	for _, reference in ipairs(params.enabledSkills) do
+		local _, gem = requireGem(reference)
+		if isSupportGem(gem) then error("Select active skills; linked supports are applied automatically") end
+		selected[gem] = true
+	end
+	if not selected[outputGem] then error("Output skill must be included in enabledSkills") end
+	local _, previousGem, previousEffect = calculationOutput()
+	local snapshot, name = exportXml(), build.buildName
+	local ok, err = pcall(function()
+		for _, group in ipairs(build.skillsTab.socketGroupList) do
+			local enabled = false
+			for _, gem in ipairs(group.gemList) do
+				gem.enabled = isSupportGem(gem) or selected[gem] == true
+				if selected[gem] then enabled = true end
+			end
+			group.enabled = enabled
+			group.includeInFullDPS = enabled
+			build.skillsTab:ProcessSocketGroup(group)
+		end
+		selectOutputGem(outputGroup, outputGem, previousGem == outputGem and previousEffect or nil)
+	end)
+	if not ok then loadBuildFromXML(snapshot, name); recalc(); error(err) end
+	return { state = extractState(false), xml = exportXml() }
+end
+
+handlers.remove_gem = function(params)
+	local group, gem = requireGem(params)
+	if params.gemIndex == 1 and (group.source or group.sourceItem or group.sourceNode) then
+		error("This skill is granted by equipment or a passive; remove its source instead")
+	end
+	local _, preferred, preferredEffect = calculationOutput()
+	local snapshot, name = exportXml(), build.buildName
+	local ok, err = pcall(function()
+		table.remove(group.gemList, params.gemIndex)
+		if #group.gemList == 0 then
+			table.remove(build.skillsTab.socketGroupList, params.groupIndex)
+			if build.skillsTab.displayGroup == group then build.skillsTab.displayGroup = nil end
+		else
+			build.skillsTab:ProcessSocketGroup(group)
+		end
+		local fallbackGroup, fallbackGem
+		for _, entry in ipairs(build.skillsTab.socketGroupList) do
+			for _, candidate in ipairs(entry.gemList) do
+				local effect = candidate.grantedEffect or (candidate.gemData and candidate.gemData.grantedEffect)
+				if effect and not effect.support and (not fallbackGem or candidate == preferred) then
+					fallbackGroup, fallbackGem = entry, candidate
+				end
+			end
+		end
+		if fallbackGem then
+			fallbackGroup.enabled, fallbackGem.enabled = true, true
+			if fallbackGem ~= preferred then fallbackGroup.includeInFullDPS = true end
+			selectOutputGem(fallbackGroup, fallbackGem, fallbackGem == preferred and preferredEffect or nil)
+		else
+			build.mainSocketGroup = 1
+			recalc()
+		end
+	end)
+	if not ok then loadBuildFromXML(snapshot, name); recalc(); error(err) end
+	return { state = extractState(false), xml = exportXml() }
+end
+
 handlers.add_socket_group = function(params)
 	if not params or type(params.pasteText) ~= "string" or params.pasteText == "" then
 		error("pasteText is required")
@@ -1284,6 +1514,7 @@ handlers.add_socket_group = function(params)
 	end
 
 	local newGroup = list[#list]
+	newGroup.includeInFullDPS = true
 	build.skillsTab:ProcessSocketGroup(newGroup)
 	if beforeCount == 0 then
 		build.mainSocketGroup = #list

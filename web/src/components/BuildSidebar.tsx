@@ -2,8 +2,10 @@ import React, { useMemo, useState } from 'react';
 import {
   Check,
   Copy,
+  Download,
   FileCode2,
   Globe,
+  PanelLeftClose,
   Pencil,
   Plus,
   RefreshCw,
@@ -27,6 +29,7 @@ export interface BuildSidebarProps {
   onDeleteBuild: (id: string) => Promise<void> | void;
   onRefreshPoeBuild: (id: string) => Promise<void> | void;
   onOpenImportModal: () => void;
+  onCollapse?: () => void;
 }
 
 function formatCompact(value: number): string {
@@ -92,6 +95,7 @@ export const BuildSidebar: React.FC<BuildSidebarProps> = ({
   onDeleteBuild,
   onRefreshPoeBuild,
   onOpenImportModal,
+  onCollapse,
 }) => {
   const [query, setQuery] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -138,7 +142,7 @@ export const BuildSidebar: React.FC<BuildSidebarProps> = ({
   };
 
   return (
-    <aside className="flex h-full w-full flex-col bg-[#0f121a]/95 border-r border-poe-border/80">
+    <aside className="flex h-full w-full flex-col bg-[#0f121a]/98 border-r border-poe-gold/25 shadow-[12px_0_40px_rgba(0,0,0,0.65)]">
       {/* Sidebar Header */}
       <div className="flex items-center justify-between px-3.5 py-3 border-b border-poe-border/70">
         <div className="flex items-center gap-2 min-w-0">
@@ -149,14 +153,38 @@ export const BuildSidebar: React.FC<BuildSidebarProps> = ({
             {builds.length}
           </span>
         </div>
+        {onCollapse && (
+          <button
+            type="button"
+            onClick={onCollapse}
+            className="flex h-7 w-7 items-center justify-center rounded border border-transparent text-zinc-400 transition hover:border-poe-border hover:bg-poe-surface hover:text-poe-gold"
+            title="收起角色与 BD 库 (Esc)"
+            aria-label="收起角色与 BD 库"
+          >
+            <PanelLeftClose className="h-4 w-4" />
+          </button>
+        )}
+      </div>
+
+      {/* Primary Character Management Actions */}
+      <div className="grid grid-cols-2 gap-2 px-3 py-2.5 border-b border-poe-border/60 bg-[#0c0f16]/70">
         <button
           type="button"
           onClick={onCreateBuild}
-          className="poe-btn-ghost flex items-center gap-1 rounded px-2 py-1 text-xs"
-          title="新建角色 / BD"
+          className="poe-btn-gold flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium"
+          title="新建空白角色 / BD"
         >
-          <Plus className="h-3.5 w-3.5 text-poe-gold" />
-          <span>新建</span>
+          <Plus className="h-3.5 w-3.5" />
+          <span>新建角色</span>
+        </button>
+        <button
+          type="button"
+          onClick={onOpenImportModal}
+          className="poe-btn-ghost flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium"
+          title="从 PoE 官方、忍者网、分享码或 .build 文件导入"
+        >
+          <Download className="h-3.5 w-3.5 text-poe-gold" />
+          <span>导入 BD</span>
         </button>
       </div>
 

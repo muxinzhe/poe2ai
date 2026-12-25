@@ -5,18 +5,41 @@ import { resolveDataDir, resolveRepoRoot } from './paths.js';
 import { Poe2DbService } from './services/poe2db.js';
 import { PoeAuthService } from './services/poeAuth.js';
 import { BuildStorage } from './services/storage.js';
+import { TranslatorService } from './services/translator.js';
+import { IconCatalogService } from './services/iconCatalog.js';
+import { compileLocalizationPack } from './services/localizationCompiler.js';
 
 const repoRoot = resolveRepoRoot();
 const dataDir = resolveDataDir(repoRoot);
 const port = Number(process.env.PORT || 3001);
 
-const pobClient = new PobClient({ repoRoot });
+// Compile only when dictionary/schema/compiler inputs changed. A worker never
+// consumes a stale pack just because a static filename happens to exist.
+const localization = compileLocalizationPack(repoRoot, dataDir);
+console.log('[localization]', localization ? { cached: localization.cached, ...localization.pack.summary } : 'No dictionaries; text fallback only');
+const pobClient = new PobClient({ repoRoot, args: ['engine/worker.lua', localization?.path || '-'] });
 const storage = new BuildStorage(dataDir);
 const poeAuth = new PoeAuthService({ dataDir });
-const poe2db = new Poe2DbService({ dataDir });
+const i18nDir = path.join(repoRoot, 'thirdparty', 'PoeCharm2', 'Data', 'Translate', 'zh-rTW');
+const translator = new TranslatorService(i18nDir);
+const iconCatalog = new IconCatalogService({
+  ndjsonPath: path.join(repoRoot, 'thirdparty', 'Exiled-Exchange-2', 'renderer', 'public', 'data', 'en', 'items.ndjson'),
+  dataDir,
+});
+const treeAssetsDir = path.join(dataDir, 'tree-assets');
+const poe2db = new Poe2DbService({ dataDir, translator });
 
 const webDistDir = path.join(repoRoot, 'web', 'dist');
-const app = createApp({ pobClient, storage, poeAuth, poe2db, webDistDir });
+const app = createApp({
+  pobClient,
+  storage,
+  poeAuth,
+  poe2db,
+  translator,
+  iconCatalog,
+  treeAssetsDir,
+  webDistDir,
+});
 
 const server = app.listen(port, () => {
   console.log(`[poe2ai-server] listening on http://localhost:${port}`);

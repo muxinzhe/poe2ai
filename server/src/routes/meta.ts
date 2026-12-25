@@ -3,6 +3,7 @@ import type { PassiveTreeData, Poe2DbEnrichment } from '../../../shared/types.js
 import type { IPobClient } from '../engine/pobClient.js';
 import { HttpError } from '../httpError.js';
 import type { Poe2DbKind, Poe2DbService } from '../services/poe2db.js';
+import type { TranslatorService } from '../services/translator.js';
 import { asyncHandler } from './asyncHandler.js';
 
 const VALID_KINDS = new Set<Poe2DbKind>(['gem', 'item', 'passive']);
@@ -14,7 +15,11 @@ function parseKind(raw: unknown): Poe2DbKind {
   throw new HttpError(400, 'Invalid kind. Expected "gem", "item", or "passive".');
 }
 
-export function createMetaRouter(pobClient: IPobClient, poe2db: Poe2DbService): Router {
+export function createMetaRouter(
+  pobClient: IPobClient,
+  poe2db: Poe2DbService,
+  translator?: TranslatorService,
+): Router {
   const router = Router();
   let cachedTree: PassiveTreeData | null = null;
   let treePromise: Promise<PassiveTreeData> | null = null;
@@ -38,8 +43,8 @@ export function createMetaRouter(pobClient: IPobClient, poe2db: Poe2DbService): 
         treePromise = pobClient
           .getTreeData()
           .then((data) => {
-            cachedTree = data;
-            return data;
+            cachedTree = translator ? translator.enrichTree(data) : data;
+            return cachedTree;
           })
           .finally(() => {
             treePromise = null;
@@ -53,14 +58,31 @@ export function createMetaRouter(pobClient: IPobClient, poe2db: Poe2DbService): 
   router.get(
     '/gems',
     asyncHandler(async (req, res) => {
-      const query = typeof req.query.q === 'string' ? req.query.q : undefined;
+      const query = typeof req.query.q === 'string' ? req.query.q.trim() : undefined;
       const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined;
       const limit =
         rawLimit !== undefined && Number.isFinite(rawLimit) && rawLimit > 0
           ? Math.min(Math.floor(rawLimit), 500)
           : undefined;
+
+      // Support searching gems by Chinese name via offline translator dictionary
+      const hasNonAscii = query ? /[^\x00-\x7f]/.test(query) : false;
+      if (hasNonAscii && translator && query) {
+        const all = translator.enrichGemCatalog(await pobClient.getGemCatalog({ limit: 5000 }));
+        const qLower = query.toLowerCase();
+        const cnEnglishHits = translator.searchEnglishGemsByChinese(query);
+        const filtered = all.filter(
+          (g) =>
+            g.nameCn?.toLowerCase().includes(qLower) ||
+            cnEnglishHits.has(g.name.toLowerCase()) ||
+            g.tagsCn?.some((t) => t.toLowerCase().includes(qLower)),
+        );
+        res.json(limit ? filtered.slice(0, limit) : filtered);
+        return;
+      }
+
       const gems = await pobClient.getGemCatalog({ query, limit });
-      res.json(gems);
+      res.json(translator ? translator.enrichGemCatalog(gems) : gems);
     }),
   );
 

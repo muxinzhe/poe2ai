@@ -468,14 +468,9 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
       <div className="poe-panel flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl shadow-[0_24px_70px_rgba(0,0,0,0.72)]">
         {/* Modal Header */}
         <div className="flex items-center justify-between border-b border-poe-border/80 px-5 py-3.5 bg-[#121620]">
-          <div>
-            <h2 className="text-base font-semibold tracking-wide text-[#f2e4c7]">
-              导入 / 导出角色与 BD
-            </h2>
-            <p className="text-[11px] text-zinc-400">
-              支持 PoE 官方授权同步、poe.ninja 等外部链接、分享码及 PoE2 游戏内 .build 文件
-            </p>
-          </div>
+          <h2 className="text-base font-semibold tracking-wide text-[#f2e4c7]">
+            导入 / 导出角色与 BD
+          </h2>
           <button
             type="button"
             onClick={onClose}
@@ -614,7 +609,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <Loader2 className="h-3.5 w-3.5 animate-spin text-poe-gold" />
-                        <span>等待浏览器完成 PoE 官方授权（每 2 秒自动检测状态）...</span>
+                        <span>等待浏览器完成授权...</span>
                       </div>
                       <button
                         type="button"
@@ -732,13 +727,6 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                     )}
                   </div>
                 </div>
-              )}
-
-              {!authStatus.authenticated && (
-                <p className="text-[11px] leading-relaxed text-zinc-500">
-                  使用与 PathOfBuilding-PoE2 相同的官方 OAuth 2.0 PKCE 流程（本地回调端口
-                  49082–49084），授权后即可一键拉取你的角色装备、技能与天赋，并在左侧库中随时一键刷新。
-                </p>
               )}
             </div>
           )}
@@ -868,7 +856,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                   {fileName ? `已选择文件：${fileName}` : '拖拽 .build / .xml 文件到此处，或点击选择'}
                 </p>
                 <p className="mt-1 text-[11px] text-zinc-500">
-                  支持 PoE2 游戏内 BuildPlanner JSON (.build) 与 PathOfBuilding XML (.xml)
+                  支持 .build / .xml
                 </p>
               </div>
 
@@ -994,7 +982,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
 
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div className="space-y-1">
-                        <label className="text-[11px] text-zinc-400">作者 (Author)</label>
+                        <label className="text-[11px] text-zinc-400">作者</label>
                         <input
                           type="text"
                           value={exportAuthor}
@@ -1019,7 +1007,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
 
                     <div className="space-y-1">
                       <label className="text-[11px] text-zinc-400">
-                        构筑说明 (Description)
+                        构筑说明
                       </label>
                       <textarea
                         rows={2}
@@ -1078,12 +1066,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                   {/* PoB Share Code */}
                   <section className="rounded-lg border border-poe-border/80 bg-[#0d1017] p-4 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <h3 className="text-xs font-semibold text-[#eee4d4]">PoB 分享码</h3>
-                        <p className="text-[11px] text-zinc-500">
-                          可直接粘贴至 PathOfBuilding-PoE2 或其他社区工具
-                        </p>
-                      </div>
+                      <h3 className="text-xs font-semibold text-[#eee4d4]">PoB 分享码</h3>
                       <button
                         type="button"
                         disabled={exportBusy !== null}
@@ -1113,12 +1096,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
 
                   {/* Raw XML */}
                   <section className="rounded-lg border border-poe-border/80 bg-[#0d1017] p-4 flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h3 className="text-xs font-semibold text-[#eee4d4]">PoB XML 文件</h3>
-                      <p className="text-[11px] text-zinc-500">
-                        导出完整未压缩的 PathOfBuilding-PoE2 XML 构建档
-                      </p>
-                    </div>
+                    <h3 className="text-xs font-semibold text-[#eee4d4]">PoB XML 文件</h3>
                     <div className="flex items-center gap-2">
                       <button
                         type="button"

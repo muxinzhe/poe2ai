@@ -1,11 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   ChevronDown,
   ChevronUp,
+  Copy,
   Crosshair,
   ExternalLink,
   Loader2,
+  Lock,
   Maximize2,
+  Pencil,
   Search,
   Sparkles,
   X,
@@ -17,6 +21,8 @@ import type {
   PassiveTreeViewProps,
   Poe2DbEnrichment,
 } from '../../../../shared/types';
+
+import { localizedText, localizedLines } from '../../../../shared/localization';
 
 interface ViewTransform {
   x: number;
@@ -39,6 +45,17 @@ interface NodeStyleMeta {
   label: string;
   badgeClass: string;
   titleClass: string;
+}
+
+interface TreeSpriteBundle {
+  version: string;
+  tileSize: number;
+  icons: Record<string, [number, number]>;
+  iconsLower: Map<string, [number, number]>;
+  activeImg: HTMLImageElement | null;
+  inactiveImg: HTMLImageElement | null;
+  activeReady: boolean;
+  inactiveReady: boolean;
 }
 
 const NODE_TYPE_META: Record<PassiveTreeNode['type'], NodeStyleMeta> = {
@@ -79,9 +96,18 @@ const NODE_TYPE_META: Record<PassiveTreeNode['type'], NodeStyleMeta> = {
   },
 };
 
-const EDGE_NORMAL = '#2d3548';
-const EDGE_ADJACENT = '#6b5a34';
-const EDGE_ALLOCATED = '#e5b85c';
+const EDGE_NORMAL = '#3b4761';
+const EDGE_ADJACENT = '#8a723d';
+const EDGE_ALLOCATED = '#f0c365';
+const EDGE_WEAPON_SET_1 = '#f87171';
+const EDGE_WEAPON_SET_2 = '#4ade80';
+
+function getAllocatedEdgeMode(modeA: number, modeB: number): 0 | 1 | 2 | -1 {
+  if (modeA === 0 && modeB === 0) return 0;
+  if ((modeA === 1 || modeA === 0) && (modeB === 1 || modeB === 0)) return 1;
+  if ((modeA === 2 || modeA === 0) && (modeB === 2 || modeB === 0)) return 2;
+  return -1;
+}
 
 function computeBaseUnit(
   nodes: PassiveTreeNode[],
@@ -176,9 +202,11 @@ function cellKey(cx: number, cy: number): string {
 }
 
 export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
+  buildId,
   treeData,
   treeLoading,
   allocatedNodeIds,
+  allocatedNodeModes,
   classId,
   ascendClassId,
   className,
@@ -215,19 +243,101 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
   });
 
   const [zoomPercent, setZoomPercent] = useState(100);
+  const [editMode, setEditMode] = useState(false);
+  const [editAllocMode, setEditAllocMode] = useState<0 | 1 | 2>(0);
   const [hoveredNode, setHoveredNode] = useState<PassiveTreeNode | null>(null);
   const [pinnedNode, setPinnedNode] = useState<PassiveTreeNode | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [tooltipPos, setTooltipPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [hoveringTooltip, setHoveringTooltip] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [activeMatchIndex, setActiveMatchIndex] = useState(0);
 
   const [enrichmentCache, setEnrichmentCache] = useState<Record<string, Poe2DbEnrichment | null>>({});
   const [lookupLoadingKey, setLookupLoadingKey] = useState<string | null>(null);
+  const [copiedNodeId, setCopiedNodeId] = useState<number | null>(null);
+  const spriteRef = useRef<TreeSpriteBundle | null>(null);
+  const [spritesLoadedVersion, setSpritesLoadedVersion] = useState<string | null>(null);
 
   const allocatedSet = useMemo(() => new Set(allocatedNodeIds), [allocatedNodeIds]);
+  const allocatedModeMap = useMemo(() => {
+    const map = new Map<number, number>();
+    if (allocatedNodeModes) {
+      for (const [rawId, mode] of Object.entries(allocatedNodeModes)) {
+        const id = Number(rawId);
+        if (Number.isFinite(id) && (mode === 1 || mode === 2)) {
+          map.set(id, mode);
+        }
+      }
+    }
+    return map;
+  }, [allocatedNodeModes]);
+
+  // Load locally extracted PoB-PoE2 passive tree WebP sprite sheets (graceful fallback if absent)
+  useEffect(() => {
+    const version = treeData?.version;
+    if (!version) return;
+    if (spriteRef.current?.version === version) return;
+
+    let cancelled = false;
+    const baseUrl = `/api/tree-assets/${encodeURIComponent(version)}`;
+
+    void fetch(`${baseUrl}/manifest.json`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          manifest: {
+            tileSize: number;
+            activeSheet: string;
+            inactiveSheet: string;
+            icons: Record<string, [number, number]>;
+          } | null,
+        ) => {
+          if (cancelled || !manifest || !manifest.icons) return;
+          const iconsLower = new Map<string, [number, number]>();
+          for (const [k, v] of Object.entries(manifest.icons)) {
+            iconsLower.set(k.toLowerCase(), v);
+          }
+
+          const bundle: TreeSpriteBundle = {
+            version,
+            tileSize: manifest.tileSize || 64,
+            icons: manifest.icons,
+            iconsLower,
+            activeImg: null,
+            inactiveImg: null,
+            activeReady: false,
+            inactiveReady: false,
+          };
+          spriteRef.current = bundle;
+
+          const activeImg = new Image();
+          activeImg.onload = () => {
+            if (cancelled) return;
+            bundle.activeImg = activeImg;
+            bundle.activeReady = true;
+            setSpritesLoadedVersion(`${version}:a`);
+          };
+          activeImg.src = `${baseUrl}/${manifest.activeSheet}`;
+
+          const inactiveImg = new Image();
+          inactiveImg.onload = () => {
+            if (cancelled) return;
+            bundle.inactiveImg = inactiveImg;
+            bundle.inactiveReady = true;
+            setSpritesLoadedVersion(`${version}:b`);
+          };
+          inactiveImg.src = `${baseUrl}/${manifest.inactiveSheet}`;
+        },
+      )
+      .catch(() => {
+        // Fallback smoothly to vector shapes when sprite sheets are not extracted yet
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [treeData?.version]);
 
   // Precompute graph topology, bounds, radius scale, and spatial hash grid
   const graph = useMemo(() => {
@@ -237,30 +347,39 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
 
     const nodes = treeData.nodes;
     const nodeMap = new Map<number, PassiveTreeNode>();
-    let minX = Number.isFinite(treeData.minX) ? treeData.minX : Infinity;
-    let maxX = Number.isFinite(treeData.maxX) ? treeData.maxX : -Infinity;
-    let minY = Number.isFinite(treeData.minY) ? treeData.minY : Infinity;
-    let maxY = Number.isFinite(treeData.maxY) ? treeData.maxY : -Infinity;
-
-    if (minX === Infinity || maxX === -Infinity || maxX - minX < 10) {
-      minX = Infinity;
-      maxX = -Infinity;
-      minY = Infinity;
-      maxY = -Infinity;
-      for (const n of nodes) {
-        if (n.x < minX) minX = n.x;
-        if (n.x > maxX) maxX = n.x;
-        if (n.y < minY) minY = n.y;
-        if (n.y > maxY) maxY = n.y;
-      }
-    }
+    // Compute tight bounds from actual node positions (tree.min_x/max_x includes huge empty ascendancy margins)
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let mainMinX = Infinity;
+    let mainMaxX = -Infinity;
+    let mainMinY = Infinity;
+    let mainMaxY = -Infinity;
 
     for (const n of nodes) {
       nodeMap.set(n.id, n);
+      if (n.x < minX) minX = n.x;
+      if (n.x > maxX) maxX = n.x;
+      if (n.y < minY) minY = n.y;
+      if (n.y > maxY) maxY = n.y;
+      if (!n.ascendancyName) {
+        if (n.x < mainMinX) mainMinX = n.x;
+        if (n.x > mainMaxX) mainMaxX = n.x;
+        if (n.y < mainMinY) mainMinY = n.y;
+        if (n.y > mainMaxY) mainMaxY = n.y;
+      }
     }
 
-    const spanX = Math.max(100, maxX - minX);
-    const spanY = Math.max(100, maxY - minY);
+    if (mainMinX === Infinity) {
+      mainMinX = minX;
+      mainMaxX = maxX;
+      mainMinY = minY;
+      mainMaxY = maxY;
+    }
+
+    const spanX = Math.max(100, mainMaxX - mainMinX);
+    const spanY = Math.max(100, mainMaxY - mainMinY);
     const span = Math.max(spanX, spanY);
     const baseRadius = computeBaseUnit(nodes, nodeMap, span);
 
@@ -314,7 +433,16 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
       sortedNodes,
       nodeMap,
       edges,
-      bounds: { minX, maxX, minY, maxY, spanX, spanY, centerX: (minX + maxX) / 2, centerY: (minY + maxY) / 2 },
+      bounds: {
+        minX: mainMinX,
+        maxX: mainMaxX,
+        minY: mainMinY,
+        maxY: mainMaxY,
+        spanX,
+        spanY,
+        centerX: (mainMinX + mainMaxX) / 2,
+        centerY: (mainMinY + mainMaxY) / 2,
+      },
       baseRadius,
       grid,
     };
@@ -325,26 +453,31 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
     const cls = treeData?.classes?.find((c) => c.id === classId);
     const asc = cls?.ascendancies?.find((a) => a.id === ascendClassId);
     return {
-      className: className || cls?.name || '未知职业',
-      ascendClassName: ascendClassName || (ascendClassId > 0 ? asc?.name || '' : ''),
+      className: cls?.nameCn || className || cls?.name || '未知职业',
+      ascendClassName: asc?.nameCn || ascendClassName || (ascendClassId > 0 ? asc?.name || '' : ''),
       startNodeId: cls?.startNodeId,
     };
   }, [treeData, classId, ascendClassId, className, ascendClassName]);
 
-  // Search matches
+  // Search matches (supports BOTH Chinese & English node names and stat descriptions)
   const searchMatches = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q || !graph) return [];
     const matches: PassiveTreeNode[] = [];
     for (const node of graph.nodes) {
       const hayName = node.name.toLowerCase();
+      const hayNameCn = (node.nameCn || '').toLowerCase();
       const hayAsc = (node.ascendancyName || '').toLowerCase();
+      const hayAscCn = (node.ascendancyNameCn || '').toLowerCase();
       const hayType = NODE_TYPE_META[node.type].label.toLowerCase();
       if (
         hayName.includes(q) ||
+        hayNameCn.includes(q) ||
         hayAsc.includes(q) ||
+        hayAscCn.includes(q) ||
         hayType.includes(q) ||
-        node.stats.some((s) => s.toLowerCase().includes(q))
+        node.stats.some((s) => s.toLowerCase().includes(q)) ||
+        (node.statsCn ? node.statsCn.some((s) => s.toLowerCase().includes(q)) : false)
       ) {
         matches.push(node);
       }
@@ -371,6 +504,7 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
   // Keep dynamic state accessible inside the canvas draw loop without recreating callbacks constantly
   const renderStateRef = useRef({
     allocatedSet,
+    allocatedModeMap,
     matchSet,
     activeMatchId: null as number | null,
     hoveredId: null as number | null,
@@ -380,6 +514,7 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
 
   renderStateRef.current = {
     allocatedSet,
+    allocatedModeMap,
     matchSet,
     activeMatchId: searchMatches[activeMatchIndex]?.id ?? null,
     hoveredId: hoveredNode?.id ?? null,
@@ -422,6 +557,7 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
       const baseRadius = graph.baseRadius;
       const {
         allocatedSet: alloc,
+        allocatedModeMap: modeMap,
         matchSet: matches,
         activeMatchId,
         hoveredId,
@@ -505,73 +641,93 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
         }
       }
 
-      // 4) Allocated-to-allocated glowing gold edges
+      // 4) Allocated-to-allocated glowing edges: normal (gold), weapon set 1 (red), weapon set 2 (green)
+      const edgeBuckets: Array<{ mode: 0 | 1 | 2; glow: string; stroke: string; edges: TreeEdge[] }> = [
+        { mode: 0, glow: 'rgba(229, 184, 92, 0.28)', stroke: EDGE_ALLOCATED, edges: [] },
+        { mode: 1, glow: 'rgba(239, 68, 68, 0.36)', stroke: EDGE_WEAPON_SET_1, edges: [] },
+        { mode: 2, glow: 'rgba(34, 197, 94, 0.36)', stroke: EDGE_WEAPON_SET_2, edges: [] },
+      ];
+      for (const edge of graph.edges) {
+        const { a, b } = edge;
+        if (
+          Math.max(a.x, b.x) < minVisX ||
+          Math.min(a.x, b.x) > maxVisX ||
+          Math.max(a.y, b.y) < minVisY ||
+          Math.min(a.y, b.y) > maxVisY
+        ) {
+          continue;
+        }
+        if (alloc.has(a.id) && alloc.has(b.id)) {
+          const edgeMode = getAllocatedEdgeMode(modeMap.get(a.id) ?? 0, modeMap.get(b.id) ?? 0);
+          if (edgeMode >= 0) {
+            edgeBuckets[edgeMode].edges.push(edge);
+          }
+        }
+      }
       ctx.save();
-      ctx.beginPath();
-      ctx.strokeStyle = 'rgba(229, 184, 92, 0.28)';
-      ctx.lineWidth = Math.max(5.5 * invScale, baseRadius * 0.56);
-      for (const edge of graph.edges) {
-        const { a, b } = edge;
-        if (
-          Math.max(a.x, b.x) < minVisX ||
-          Math.min(a.x, b.x) > maxVisX ||
-          Math.max(a.y, b.y) < minVisY ||
-          Math.min(a.y, b.y) > maxVisY
-        ) {
-          continue;
+      for (const bucket of edgeBuckets) {
+        if (bucket.edges.length === 0) continue;
+        ctx.beginPath();
+        ctx.strokeStyle = bucket.glow;
+        ctx.lineWidth = Math.max(5.5 * invScale, baseRadius * 0.56);
+        for (const edge of bucket.edges) {
+          ctx.moveTo(edge.a.x, edge.a.y);
+          ctx.lineTo(edge.b.x, edge.b.y);
         }
-        if (alloc.has(a.id) && alloc.has(b.id)) {
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(b.x, b.y);
-        }
-      }
-      ctx.stroke();
+        ctx.stroke();
 
-      ctx.beginPath();
-      ctx.strokeStyle = EDGE_ALLOCATED;
-      ctx.lineWidth = Math.max(2.3 * invScale, baseRadius * 0.28);
-      for (const edge of graph.edges) {
-        const { a, b } = edge;
-        if (
-          Math.max(a.x, b.x) < minVisX ||
-          Math.min(a.x, b.x) > maxVisX ||
-          Math.max(a.y, b.y) < minVisY ||
-          Math.min(a.y, b.y) > maxVisY
-        ) {
-          continue;
+        ctx.beginPath();
+        ctx.strokeStyle = bucket.stroke;
+        ctx.lineWidth = Math.max(2.3 * invScale, baseRadius * 0.28);
+        for (const edge of bucket.edges) {
+          ctx.moveTo(edge.a.x, edge.a.y);
+          ctx.lineTo(edge.b.x, edge.b.y);
         }
-        if (alloc.has(a.id) && alloc.has(b.id)) {
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(b.x, b.y);
-        }
+        ctx.stroke();
       }
-      ctx.stroke();
       ctx.restore();
 
       const pulse = 0.5 + 0.5 * Math.sin(timeMs * 0.006);
       const showDetail = scale * baseRadius >= 4.2;
+
+      // Enforce legible minimum screen radii when zoomed out to full-tree view
+      const minNormalR = 2.0 * invScale;
+      const minNotableR = 3.4 * invScale;
+      const minKeystoneR = 5.0 * invScale;
 
       // 5) Render nodes
       for (const node of graph.sortedNodes) {
         if (node.x < minVisX || node.x > maxVisX || node.y < minVisY || node.y > maxVisY) {
           continue;
         }
-        const r = getNodeRadius(node, baseRadius);
+        const rawR = getNodeRadius(node, baseRadius);
+        const minR =
+          node.type === 'keystone' || node.type === 'classStart'
+            ? minKeystoneR
+            : node.type === 'notable' || node.type === 'jewel' || node.type === 'mastery'
+              ? minNotableR
+              : minNormalR;
+        const r = Math.max(rawR, minR);
         const isAlloc = alloc.has(node.id);
+        const nodeAllocMode = isAlloc ? (modeMap.get(node.id) ?? 0) : 0;
         const isMatch = matches.has(node.id);
         const isActiveMatch = node.id === activeMatchId;
         const isHovered = node.id === hoveredId;
         const isPinned = node.id === pinnedId;
         const isClassOrigin = startNodeId !== undefined && node.id === startNodeId;
 
-        // Golden halo for allocated nodes
+        // Halo for allocated nodes (gold for normal, red for weapon set 1, green for weapon set 2)
         if (isAlloc) {
           ctx.beginPath();
-          ctx.arc(node.x, node.y, r * 1.9, 0, Math.PI * 2);
-          ctx.fillStyle =
-            node.type === 'keystone' || node.type === 'notable'
-              ? 'rgba(229, 184, 92, 0.24)'
-              : 'rgba(229, 184, 92, 0.16)';
+          ctx.arc(node.x, node.y, r * 1.95, 0, Math.PI * 2);
+          const strong = node.type === 'keystone' || node.type === 'notable';
+          if (nodeAllocMode === 1) {
+            ctx.fillStyle = strong ? 'rgba(239, 68, 68, 0.34)' : 'rgba(239, 68, 68, 0.24)';
+          } else if (nodeAllocMode === 2) {
+            ctx.fillStyle = strong ? 'rgba(34, 197, 94, 0.34)' : 'rgba(34, 197, 94, 0.24)';
+          } else {
+            ctx.fillStyle = strong ? 'rgba(229, 184, 92, 0.24)' : 'rgba(229, 184, 92, 0.16)';
+          }
           ctx.fill();
         }
 
@@ -642,18 +798,73 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
             break;
         }
 
+        if (nodeAllocMode === 1) {
+          fill = node.type === 'notable' ? '#5c1919' : '#b91c1c';
+          stroke = '#ff6b6b';
+          strokeWidth = Math.max(strokeWidth * 1.35, lineBase * 1.55);
+        } else if (nodeAllocMode === 2) {
+          fill = node.type === 'notable' ? '#144a2a' : '#15803d';
+          stroke = '#4ade80';
+          strokeWidth = Math.max(strokeWidth * 1.35, lineBase * 1.55);
+        }
+
         drawNodeShape(ctx, node, r);
         ctx.fillStyle = fill;
         ctx.fill();
+
+        // Draw real PoE2 passive tree sprite icon inside node frame when zoomed in enough
+        const sprites = spriteRef.current;
+        let drewSprite = false;
+        if (sprites && node.icon && r * scale >= 4.2) {
+          const coord = sprites.icons[node.icon] ?? sprites.iconsLower.get(node.icon.toLowerCase());
+          const sheet = isAlloc
+            ? sprites.activeReady
+              ? sprites.activeImg
+              : sprites.inactiveReady
+                ? sprites.inactiveImg
+                : null
+            : sprites.inactiveReady
+              ? sprites.inactiveImg
+              : sprites.activeReady
+                ? sprites.activeImg
+                : null;
+          if (coord && sheet) {
+            const [sx, sy] = coord;
+            const ts = sprites.tileSize;
+            const iconR = r * 0.92;
+            ctx.save();
+            drawNodeShape(ctx, node, iconR);
+            ctx.clip();
+            ctx.drawImage(sheet, sx, sy, ts, ts, node.x - iconR, node.y - iconR, iconR * 2, iconR * 2);
+            if (nodeAllocMode === 1) {
+              ctx.fillStyle = 'rgba(239, 68, 68, 0.22)';
+              ctx.fillRect(node.x - iconR, node.y - iconR, iconR * 2, iconR * 2);
+            } else if (nodeAllocMode === 2) {
+              ctx.fillStyle = 'rgba(34, 197, 94, 0.22)';
+              ctx.fillRect(node.x - iconR, node.y - iconR, iconR * 2, iconR * 2);
+            }
+            ctx.restore();
+            drewSprite = true;
+          }
+        }
+
+        drawNodeShape(ctx, node, r);
         ctx.strokeStyle = isHovered || isPinned ? '#5eead4' : stroke;
         ctx.lineWidth = isHovered || isPinned ? Math.max(strokeWidth * 1.55, 2.2 * invScale) : strokeWidth;
         ctx.stroke();
 
-        // Inner bevel / core gem detail when zoomed in enough
-        if (showDetail) {
+        // Inner bevel / core gem detail when zoomed in enough (fallback when sprite unavailable)
+        if (showDetail && !drewSprite) {
           if (node.type === 'notable' || node.type === 'keystone') {
             drawNodeShape(ctx, node, r * 0.62);
-            ctx.fillStyle = isAlloc ? '#f3c669' : '#2f374f';
+            ctx.fillStyle =
+              nodeAllocMode === 1
+                ? '#f87171'
+                : nodeAllocMode === 2
+                  ? '#4ade80'
+                  : isAlloc
+                    ? '#f3c669'
+                    : '#2f374f';
             ctx.fill();
           } else if (node.type === 'jewel') {
             drawPolygon(ctx, node.x, node.y, r * 0.52, 4, 0);
@@ -677,7 +888,8 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
           } else if (isAlloc) {
             ctx.beginPath();
             ctx.arc(node.x, node.y, r * 0.42, 0, Math.PI * 2);
-            ctx.fillStyle = '#fff1c1';
+            ctx.fillStyle =
+              nodeAllocMode === 1 ? '#fecaca' : nodeAllocMode === 2 ? '#bbf7d0' : '#fff1c1';
             ctx.fill();
           }
         }
@@ -701,10 +913,11 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
           }
           const r = getNodeRadius(node, baseRadius);
           const ly = node.y + r + baseRadius * 0.35;
+          const label = localizedText(node.name, node.nameCn);
           ctx.fillStyle = 'rgba(8, 10, 14, 0.82)';
-          ctx.fillText(node.name, node.x + invScale, ly + invScale);
+          ctx.fillText(label, node.x + invScale, ly + invScale);
           ctx.fillStyle = node.id === activeMatchId ? '#fbbf24' : '#e5d3aa';
-          ctx.fillText(node.name, node.x, ly);
+          ctx.fillText(label, node.x, ly);
         }
       }
 
@@ -840,8 +1053,19 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
     [graph, getFitScale, updateZoomBadge, scheduleDraw],
   );
 
+  // Keep latest initial-framing helpers in refs so node clicks never reset zoom/pan
+  const initialFocusRef = useRef<() => void>(() => {});
+  initialFocusRef.current = () => {
+    if (allocatedNodeIds.length > 0) {
+      focusAllocated();
+    } else {
+      fitView();
+    }
+  };
+
   // ResizeObserver for responsive HiDPI canvas
-  const initializedFitRef = useRef(false);
+  const initializedKeyRef = useRef<string | null>(null);
+  const currentInitKey = graph ? `${graph.nodes.length}:${buildId ?? ''}` : null;
   useEffect(() => {
     const container = containerRef.current;
     const canvas = canvasRef.current;
@@ -851,17 +1075,18 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
       const rect = container.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const nextW = Math.round(rect.width * dpr);
+      const nextH = Math.round(rect.height * dpr);
       viewportRef.current = { width: rect.width, height: rect.height, dpr };
-      canvas.width = Math.round(rect.width * dpr);
-      canvas.height = Math.round(rect.height * dpr);
-      canvas.style.width = `${rect.width}px`;
-      canvas.style.height = `${rect.height}px`;
-      if (graph && !initializedFitRef.current) {
-        initializedFitRef.current = true;
-        fitView();
-      } else {
-        scheduleDraw();
+      if (canvas.width !== nextW || canvas.height !== nextH) {
+        canvas.width = nextW;
+        canvas.height = nextH;
       }
+      if (currentInitKey && initializedKeyRef.current !== currentInitKey) {
+        initializedKeyRef.current = currentInitKey;
+        initialFocusRef.current();
+      }
+      drawCanvas();
     };
 
     const observer = new ResizeObserver(updateSize);
@@ -871,21 +1096,12 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
     return () => {
       observer.disconnect();
     };
-  }, [graph, fitView, scheduleDraw]);
+  }, [currentInitKey, drawCanvas]);
 
-  // Reset initial fit when treeData identity changes
-  useEffect(() => {
-    initializedFitRef.current = false;
-    if (graph && viewportRef.current.width > 0) {
-      initializedFitRef.current = true;
-      fitView();
-    }
-  }, [graph, fitView]);
-
-  // Redraw when allocated nodes / hover / pinned / search state change
+  // Redraw when allocated nodes / weapon set modes / hover / pinned / search / sprite sheets change
   useEffect(() => {
     scheduleDraw();
-  }, [allocatedSet, hoveredNode, pinnedNode, searchMatches, activeMatchIndex, resolvedClassMeta, scheduleDraw]);
+  }, [allocatedSet, allocatedModeMap, hoveredNode, pinnedNode, searchMatches, activeMatchIndex, resolvedClassMeta, spritesLoadedVersion, scheduleDraw]);
 
   // Run pulse animation loop only while search matches exist
   useEffect(() => {
@@ -908,6 +1124,7 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
     return () => {
       if (rafRef.current !== null) {
         window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
       }
     };
   }, []);
@@ -923,12 +1140,14 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
       const cx = Math.floor(worldX / cellSize);
       const cy = Math.floor(worldY / cellSize);
 
-      const minHitPx = 10 / scale;
+      const minHitPx = 12 / scale;
+      const maxSearchR = Math.max(graph.baseRadius * 2.5, minHitPx);
+      const cellRange = Math.min(3, Math.max(1, Math.ceil(maxSearchR / cellSize)));
       let best: PassiveTreeNode | null = null;
       let bestDist = Infinity;
 
-      for (let dx = -1; dx <= 1; dx++) {
-        for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -cellRange; dx <= cellRange; dx++) {
+        for (let dy = -cellRange; dy <= cellRange; dy++) {
           const bucket = cells.get(cellKey(cx + dx, cy + dy));
           if (!bucket) continue;
           for (const node of bucket) {
@@ -1000,18 +1219,17 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
         }
       }
 
-      if (hoveringTooltip) return;
       const hit = hitTestNode(sx, sy);
       if (hit?.id !== hoveredNode?.id) {
         setHoveredNode(hit);
-        if (hit) {
+        if (hit && !pinnedNode) {
           setTooltipPos({ x: sx, y: sy });
         }
-      } else if (hit) {
+      } else if (hit && !pinnedNode) {
         setTooltipPos({ x: sx, y: sy });
       }
     },
-    [hitTestNode, hoveredNode?.id, hoveringTooltip, scheduleDraw],
+    [hitTestNode, hoveredNode?.id, pinnedNode, scheduleDraw],
   );
 
   const handleMouseUp = useCallback(
@@ -1024,27 +1242,33 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
 
       if (!wasMoved && e.button === 0) {
         const rect = e.currentTarget.getBoundingClientRect();
-        const hit = hitTestNode(e.clientX - rect.left, e.clientY - rect.top);
+        const sx = e.clientX - rect.left;
+        const sy = e.clientY - rect.top;
+        const hit = hitTestNode(sx, sy);
         if (hit) {
-          if (!busy) {
-            void onToggleNode(hit.id);
+          if (editMode) {
+            if (!busy) {
+              void onToggleNode(hit.id, editAllocMode);
+            }
+          } else {
+            // In view mode, left-click pins/unpins tooltip safely without modifying passives
+            setPinnedNode((prev) => (prev?.id === hit.id ? null : hit));
+            setTooltipPos({ x: sx, y: sy });
           }
         } else {
           setPinnedNode(null);
         }
       }
     },
-    [hitTestNode, busy, onToggleNode],
+    [hitTestNode, editMode, editAllocMode, busy, onToggleNode],
   );
 
   const handleMouseLeave = useCallback(() => {
     dragRef.current.active = false;
     dragRef.current.moved = false;
     setIsDragging(false);
-    if (!hoveringTooltip) {
-      setHoveredNode(null);
-    }
-  }, [hoveringTooltip]);
+    setHoveredNode(null);
+  }, []);
 
   const handleContextMenu = useCallback(
     (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -1105,15 +1329,23 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
     return { left, top, width };
   }, [tooltipPos]);
 
-  const ascendAllocatedCount = useMemo(() => {
-    if (!graph) return 0;
-    let count = 0;
+  const { ascendAllocatedCount, weaponSet1Count, weaponSet2Count } = useMemo(() => {
+    let asc = 0;
+    let ws1 = 0;
+    let ws2 = 0;
     for (const id of allocatedNodeIds) {
-      const n = graph.nodeMap.get(id);
-      if (n?.type === 'ascendancy') count++;
+      const mode = allocatedModeMap.get(id) ?? 0;
+      if (mode === 1) ws1++;
+      else if (mode === 2) ws2++;
+      const n = graph?.nodeMap.get(id);
+      if (n?.type === 'ascendancy') asc++;
     }
-    return count;
-  }, [graph, allocatedNodeIds]);
+    return { ascendAllocatedCount: asc, weaponSet1Count: ws1, weaponSet2Count: ws2 };
+  }, [graph, allocatedNodeIds, allocatedModeMap]);
+
+  const tooltipAllocMode = tooltipNode && allocatedSet.has(tooltipNode.id)
+    ? (allocatedModeMap.get(tooltipNode.id) ?? 0)
+    : -1;
 
   const activeEnrichment = tooltipNode ? enrichmentCache[tooltipNode.name] : undefined;
 
@@ -1218,6 +1450,16 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
             <span className="text-zinc-300">
               已点天赋 <strong className="font-semibold text-poe-gold">{allocatedNodeIds.length}</strong>
             </span>
+            {weaponSet1Count > 0 && (
+              <span className="border-l border-poe-border pl-2 text-red-400">
+                武器1 <strong>{weaponSet1Count}</strong>
+              </span>
+            )}
+            {weaponSet2Count > 0 && (
+              <span className="border-l border-poe-border pl-2 text-emerald-400">
+                武器2 <strong>{weaponSet2Count}</strong>
+              </span>
+            )}
             {ascendAllocatedCount > 0 && (
               <span className="border-l border-poe-border pl-2 text-violet-300">
                 升华 <strong>{ascendAllocatedCount}</strong>
@@ -1275,6 +1517,68 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
             <Crosshair className="h-3.5 w-3.5" />
             <span>聚焦已点天赋</span>
           </button>
+          <div className="mx-0.5 h-4 w-px bg-poe-border" />
+          <button
+            type="button"
+            role="switch"
+            aria-checked={editMode}
+            onClick={() => setEditMode((v) => !v)}
+            title={editMode ? '点击关闭编辑模式（锁定天赋防误触）' : '点击开启编辑模式（左键分配/取消天赋）'}
+            className={`flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition border ${
+              editMode
+                ? 'border-amber-400/75 bg-amber-500/20 text-amber-200 shadow-[0_0_12px_rgba(245,158,11,0.22)] hover:bg-amber-500/30'
+                : 'border-poe-border bg-poe-surface/90 text-zinc-300 hover:border-poe-goldDim hover:text-poe-gold'
+            }`}
+          >
+            {editMode ? (
+              <>
+                <Pencil className="h-3.5 w-3.5 text-amber-300" />
+                <span>编辑模式：开</span>
+              </>
+            ) : (
+              <>
+                <Lock className="h-3.5 w-3.5 text-zinc-400" />
+                <span>编辑模式：关</span>
+              </>
+            )}
+          </button>
+          {editMode && (
+            <div className="flex items-center rounded border border-poe-border bg-poe-bg/90 p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setEditAllocMode(0)}
+                className={`rounded px-1.5 py-0.5 font-medium transition ${
+                  editAllocMode === 0
+                    ? 'bg-poe-gold/25 text-poe-gold'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                普通
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditAllocMode(1)}
+                className={`rounded px-1.5 py-0.5 font-medium transition ${
+                  editAllocMode === 1
+                    ? 'bg-red-500/25 text-red-300'
+                    : 'text-zinc-400 hover:text-red-300'
+                }`}
+              >
+                武器1
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditAllocMode(2)}
+                className={`rounded px-1.5 py-0.5 font-medium transition ${
+                  editAllocMode === 2
+                    ? 'bg-emerald-500/25 text-emerald-300'
+                    : 'text-zinc-400 hover:text-emerald-300'
+                }`}
+              >
+                武器2
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -1282,7 +1586,15 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
       <div className="pointer-events-none absolute bottom-3 left-3 z-10 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-poe-border/80 bg-poe-panel/85 px-3 py-1.5 text-[11px] text-zinc-400 backdrop-blur">
         <span className="flex items-center gap-1">
           <span className="inline-block h-2.5 w-2.5 rounded-full border border-amber-300 bg-[#c8993e]" />
-          已点
+          普通天赋
+        </span>
+        <span className="flex items-center gap-1 text-red-300">
+          <span className="inline-block h-2.5 w-2.5 rounded-full border border-[#ff6b6b] bg-[#b91c1c]" />
+          武器天赋 1
+        </span>
+        <span className="flex items-center gap-1 text-emerald-300">
+          <span className="inline-block h-2.5 w-2.5 rounded-full border border-[#4ade80] bg-[#15803d]" />
+          武器天赋 2
         </span>
         <span className="flex items-center gap-1">
           <span className="inline-block h-2.5 w-2.5 rounded-full border border-[#967c4c] bg-[#1d2232]" />
@@ -1300,9 +1612,6 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
           <span className="inline-block h-2.5 w-2.5 rounded-full border border-violet-400 bg-[#1e192d]" />
           升华
         </span>
-        <span className="hidden border-l border-poe-border pl-2 text-zinc-500 md:inline">
-          滚轮缩放 · 拖拽平移 · 左键点/取消 · 右键固定详情
-        </span>
       </div>
 
       {/* Busy / Nodes count corner indicator */}
@@ -1313,29 +1622,24 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
         </div>
       )}
 
-      {/* Floating Rich PoE Tooltip */}
+      {/* Floating Rich PoE Tooltip (pointer-events-none when unpinned; selectable text when pinned) */}
       {tooltipNode && !treeLoading && (
         <div
           style={tooltipStyle}
-          onMouseEnter={() => setHoveringTooltip(true)}
-          onMouseLeave={() => {
-            setHoveringTooltip(false);
-            if (!pinnedNode) {
-              setHoveredNode(null);
-            }
+          onMouseDown={(e) => {
+            if (pinnedNode) e.stopPropagation();
           }}
-          className="absolute z-30 rounded-lg border border-poe-goldDim/70 bg-[#0d1017]/95 p-3 shadow-2xl ring-1 ring-black/60 backdrop-blur-md"
+          className={`absolute z-30 rounded-lg border border-poe-goldDim/70 bg-[#0d1017]/95 p-3 shadow-2xl ring-1 ring-black/60 backdrop-blur-md ${
+            pinnedNode ? 'pointer-events-auto select-text' : 'pointer-events-none select-none'
+          }`}
         >
           <div className="flex items-start justify-between gap-2 border-b border-poe-border pb-2">
             <div className="min-w-0">
               <div
                 className={`text-sm font-semibold leading-snug ${NODE_TYPE_META[tooltipNode.type].titleClass}`}
               >
-                {tooltipNode.name}
+                {localizedText(tooltipNode.name, tooltipNode.nameCn)}
               </div>
-              {activeEnrichment?.nameCn && (
-                <div className="text-xs text-poe-gold/90">{activeEnrichment.nameCn}</div>
-              )}
               <div className="mt-1 flex flex-wrap items-center gap-1.5">
                 <span
                   className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${NODE_TYPE_META[tooltipNode.type].badgeClass}`}
@@ -1344,36 +1648,70 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
                 </span>
                 {tooltipNode.ascendancyName && (
                   <span className="rounded border border-violet-400/50 bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-medium text-violet-300">
-                    {tooltipNode.ascendancyName}
+                    {tooltipNode.ascendancyNameCn || tooltipNode.ascendancyName}
                   </span>
                 )}
                 <span
                   className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${
-                    allocatedSet.has(tooltipNode.id)
-                      ? 'border-amber-400/60 bg-amber-500/20 text-amber-300'
-                      : 'border-zinc-700 bg-zinc-800/80 text-zinc-400'
+                    tooltipAllocMode === 1
+                      ? 'border-red-400/70 bg-red-500/20 text-red-300'
+                      : tooltipAllocMode === 2
+                        ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-300'
+                        : tooltipAllocMode === 0
+                          ? 'border-amber-400/60 bg-amber-500/20 text-amber-300'
+                          : 'border-zinc-700 bg-zinc-800/80 text-zinc-400'
                   }`}
                 >
-                  {allocatedSet.has(tooltipNode.id) ? '已点亮' : '未点亮'}
+                  {tooltipAllocMode === 1
+                    ? '武器天赋 1'
+                    : tooltipAllocMode === 2
+                      ? '武器天赋 2'
+                      : tooltipAllocMode === 0
+                        ? '已点亮'
+                        : '未点亮'}
                 </span>
               </div>
             </div>
             {pinnedNode && (
-              <button
-                type="button"
-                onClick={() => setPinnedNode(null)}
-                title="关闭固定提示"
-                className="rounded p-0.5 text-zinc-500 transition hover:bg-poe-surface hover:text-zinc-200"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const title = localizedText(tooltipNode.name, tooltipNode.nameCn);
+                    const lines = localizedLines(tooltipNode.stats, tooltipNode.statsCn);
+                    const text = [title, ...lines].join('\n');
+                    void navigator.clipboard?.writeText(text).then(() => {
+                      setCopiedNodeId(tooltipNode.id);
+                      window.setTimeout(() => {
+                        setCopiedNodeId((cur) => (cur === tooltipNode.id ? null : cur));
+                      }, 1500);
+                    });
+                  }}
+                  title="复制节点名称与词缀"
+                  className="rounded p-1 text-zinc-400 transition hover:bg-poe-surface hover:text-poe-gold"
+                >
+                  {copiedNodeId === tooltipNode.id ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPinnedNode(null)}
+                  title="关闭固定提示"
+                  className="rounded p-1 text-zinc-500 transition hover:bg-poe-surface hover:text-zinc-200"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
             )}
           </div>
 
-          {/* Stats list */}
+          {/* Stats list (offline zh-rCN with English fallback) */}
           <div className="mt-2 space-y-1 text-xs leading-relaxed">
             {tooltipNode.stats.length > 0 ? (
-              tooltipNode.stats.map((line, i) => (
+              localizedLines(tooltipNode.stats, tooltipNode.statsCn).map((line, i) => (
                 <div key={i} className="text-[#8fb4ff]">
                   {line}
                 </div>
@@ -1391,51 +1729,40 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
           )}
 
           {/* Actions footer */}
-          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-poe-border/70 pt-2 text-[11px]">
-            <span className="text-zinc-500">
-              {busy
-                ? '正在计算中...'
-                : allocatedSet.has(tooltipNode.id)
-                  ? '点击节点取消'
-                  : '点击节点点亮'}
-            </span>
-            {onLookupPoe2Db && (
-              <div className="flex items-center gap-1.5">
-                {activeEnrichment?.url ? (
-                  <a
-                    href={activeEnrichment.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 rounded border border-poe-gem/50 bg-poe-gem/15 px-2 py-0.5 text-[11px] font-medium text-teal-300 transition hover:bg-poe-gem/25"
-                  >
-                    <ExternalLink className="h-3 w-3" />
-                    poe2db.tw
-                  </a>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={lookupLoadingKey === tooltipNode.name}
-                    onClick={() => void handleLookup(tooltipNode)}
-                    className="inline-flex items-center gap-1 rounded border border-poe-goldDim/50 bg-poe-surface px-2 py-0.5 text-[11px] font-medium text-poe-gold transition hover:border-poe-gold hover:bg-poe-gold/15 disabled:opacity-50"
-                  >
-                    {lookupLoadingKey === tooltipNode.name ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
+          {(busy || onLookupPoe2Db) && (
+            <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-poe-border/70 pt-2 text-[11px]">
+              <span className="text-zinc-400">{busy ? '计算中...' : ''}</span>
+              {onLookupPoe2Db && (
+                <div className="flex items-center gap-1.5">
+                  {activeEnrichment?.url ? (
+                    <a
+                      href={activeEnrichment.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 rounded border border-poe-gem/50 bg-poe-gem/15 px-2 py-0.5 text-[11px] font-medium text-teal-300 transition hover:bg-poe-gem/25"
+                    >
                       <ExternalLink className="h-3 w-3" />
-                    )}
-                    查看 poe2db.tw
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Subtle debug id line */}
-          <div className="mt-1 text-[10px] text-zinc-600">
-            ID: {tooltipNode.id}
-            {tooltipNode.stringId ? ` · ${tooltipNode.stringId}` : ''}
-            {!pinnedNode && ' · 右键固定'}
-          </div>
+                      poe2db.tw
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={lookupLoadingKey === tooltipNode.name}
+                      onClick={() => void handleLookup(tooltipNode)}
+                      className="inline-flex items-center gap-1 rounded border border-poe-goldDim/50 bg-poe-surface px-2 py-0.5 text-[11px] font-medium text-poe-gold transition hover:border-poe-gold hover:bg-poe-gold/15 disabled:opacity-50"
+                    >
+                      {lookupLoadingKey === tooltipNode.name ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <ExternalLink className="h-3 w-3" />
+                      )}
+                      poe2db.tw
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1446,8 +1773,7 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
             <div className="absolute inset-0 animate-ping rounded-full bg-poe-gold/20" />
             <Loader2 className="h-8 w-8 animate-spin text-poe-gold" />
           </div>
-          <div className="text-sm font-medium text-poe-gold">正在加载流放之路 2 天赋树...</div>
-          <div className="text-xs text-zinc-500">首次加载需要解析 5000+ 节点与连线</div>
+          <div className="text-sm font-medium text-poe-gold">正在加载天赋树...</div>
         </div>
       )}
 
@@ -1456,7 +1782,6 @@ export const PassiveTreeView: React.FC<PassiveTreeViewProps> = ({
         <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-2 bg-poe-bg/90 text-center">
           <Sparkles className="h-8 w-8 text-zinc-600" />
           <div className="text-sm font-medium text-zinc-300">暂无天赋树数据</div>
-          <div className="text-xs text-zinc-500">请先导入或创建一个流派以载入 PoE2 天赋树</div>
         </div>
       )}
     </div>

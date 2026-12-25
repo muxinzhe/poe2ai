@@ -1,4 +1,6 @@
 import type {
+  CalculationSelection,
+  GemReference,
   GemCatalogEntry,
   ImportItemResult,
   PassiveTreeData,
@@ -314,10 +316,10 @@ export const api = {
       });
     },
 
-    togglePassive(id: string, nodeId: number): Promise<StoredBuildDetail> {
+    togglePassive(id: string, nodeId: number, allocMode?: number): Promise<StoredBuildDetail> {
       return request<StoredBuildDetail>(`/builds/${encodeURIComponent(id)}/passives/toggle`, {
         method: 'POST',
-        body: JSON.stringify({ nodeId }),
+        body: JSON.stringify(allocMode !== undefined ? { nodeId, allocMode } : { nodeId }),
       });
     },
 
@@ -348,6 +350,18 @@ export const api = {
           body: JSON.stringify({ groupIndex, gemIndex, enabled }),
         }
       );
+    },
+
+    configureCalculation(id: string, selection: CalculationSelection): Promise<StoredBuildDetail> {
+      return request(`/builds/${encodeURIComponent(id)}/calculation`, {
+        method: 'POST', body: JSON.stringify(selection),
+      });
+    },
+
+    removeGem(id: string, reference: GemReference): Promise<StoredBuildDetail> {
+      return request(`/builds/${encodeURIComponent(id)}/skills/remove-gem`, {
+        method: 'POST', body: JSON.stringify(reference),
+      });
     },
 
     addSocketGroup(id: string, pasteText: string): Promise<StoredBuildDetail> {

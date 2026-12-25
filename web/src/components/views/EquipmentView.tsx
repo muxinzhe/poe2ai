@@ -24,6 +24,12 @@ import type {
   StatDelta,
 } from '../../../../shared/types';
 
+import { localizedText, localizedLines } from '../../../../shared/localization';
+
+const itemDisplayName = (item: ItemInfo) =>
+  localizedText(item.name || item.baseName, item.nameCn || (!item.name ? item.baseNameCn : undefined));
+const itemDisplayBase = (item: ItemInfo) => localizedText(item.baseName, item.baseNameCn);
+
 const SAMPLE_POE2_ITEM = `Item Class: Bows
 Rarity: Rare
 Stormwind Volley
@@ -215,6 +221,7 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
   const [selectedSlot, setSelectedSlot] = useState<string>('Weapon 1');
   const [inspectedPoolItemId, setInspectedPoolItemId] = useState<number | null>(null);
   const [showRawText, setShowRawText] = useState(false);
+  const [failedIcons, setFailedIcons] = useState<Record<string, true>>({});
 
   // poe2db item lookup cache
   const [lookupCache, setLookupCache] = useState<Record<string, Poe2DbEnrichment | null>>({});
@@ -295,9 +302,14 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
     return itemPool.filter((item) => {
       return (
         item.name.toLowerCase().includes(q) ||
+        itemDisplayName(item).toLowerCase().includes(q) ||
+        itemDisplayBase(item).toLowerCase().includes(q) ||
+        localizedText(item.type, item.typeCn).toLowerCase().includes(q) ||
         item.baseName.toLowerCase().includes(q) ||
         item.type.toLowerCase().includes(q) ||
         (item.slot || '').toLowerCase().includes(q) ||
+        localizedLines(item.explicitMods, item.explicitModsCn).some((m) => m.toLowerCase().includes(q)) ||
+        localizedLines(item.implicitMods, item.implicitModsCn).some((m) => m.toLowerCase().includes(q)) ||
         item.explicitMods.some((m) => m.toLowerCase().includes(q)) ||
         item.implicitMods.some((m) => m.toLowerCase().includes(q))
       );
@@ -382,18 +394,31 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
         </div>
 
         {item && rarity ? (
-          <div className="min-w-0">
-            <div className={`truncate text-xs font-semibold leading-tight ${rarity.name}`}>
-              {item.name || item.baseName}
+          <div className="flex min-w-0 items-center gap-2">
+            {item.iconUrl && !failedIcons[item.iconUrl] && (
+              <img
+                src={item.iconUrl}
+                alt={item.name || item.baseName}
+                onError={() => setFailedIcons((prev) => ({ ...prev, [item.iconUrl!]: true }))}
+                className="h-9 w-9 shrink-0 rounded border border-white/10 bg-black/40 object-contain p-0.5"
+              />
+            )}
+            <div className="min-w-0 flex-1">
+              <div className={`truncate text-xs font-semibold leading-tight ${rarity.name}`}>
+                {itemDisplayName(item)}
+              </div>
+              {(item.baseNameCn || item.baseName) &&
+                (item.nameCn || item.name) !== (item.baseNameCn || item.baseName) && (
+                  <div className="truncate text-[10px] text-zinc-400">
+                    {itemDisplayBase(item)}
+                  </div>
+                )}
+              {item.corrupted && (
+                <span className="text-[9px] font-semibold uppercase tracking-wide text-red-400">
+                  已腐化
+                </span>
+              )}
             </div>
-            {item.name && item.baseName && item.name !== item.baseName && (
-              <div className="truncate text-[10px] text-zinc-400">{item.baseName}</div>
-            )}
-            {item.corrupted && (
-              <span className="text-[9px] font-semibold uppercase tracking-wide text-red-400">
-                已腐化
-              </span>
-            )}
           </div>
         ) : (
           <div className="text-[11px] text-zinc-600">空槽位</div>
@@ -418,10 +443,7 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-poe-border bg-gradient-to-r from-poe-gold/15 via-poe-surface to-poe-panel px-4 py-2.5">
           <div className="flex items-center gap-2">
             <Zap className="h-4 w-4 text-poe-gold" />
-            <h2 className="text-sm font-semibold text-poe-gold">一键导入装备并重算 DPS</h2>
-            <span className="hidden text-xs text-zinc-400 sm:inline">
-              游戏内悬停装备按 Ctrl+C 复制后直接粘贴
-            </span>
+            <h2 className="text-sm font-semibold text-poe-gold">导入装备</h2>
           </div>
           <div className="flex items-center gap-2">
             <button
@@ -453,9 +475,7 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
               value={rawText}
               onChange={(e) => setRawText(e.target.value)}
               rows={5}
-              placeholder={
-                '在此粘贴 PoE2 装备文本（Item Class / Rarity / Name / Mods）...\n例如在游戏内对着装备按 Ctrl+C 后粘贴到此框'
-              }
+              placeholder="粘贴游戏内 Ctrl+C 复制的装备文本..."
               className="w-full resize-y rounded-lg border border-poe-border bg-poe-bg p-3 font-mono text-xs leading-relaxed text-zinc-100 placeholder-zinc-600 outline-none focus:border-poe-gold"
             />
 
@@ -479,7 +499,7 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
                   <option value="">自动识别槽位</option>
                   {EXPLICIT_SLOT_OPTIONS.map((slot) => (
                     <option key={slot} value={slot}>
-                      {SLOT_LABELS[slot] ?? slot} ({slot})
+                      {SLOT_LABELS[slot] ?? slot}
                     </option>
                   ))}
                 </select>
@@ -505,7 +525,7 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
                 ) : (
                   <Zap className="h-4 w-4" />
                 )}
-                一键导入并重算 DPS
+                导入并装备
               </button>
             </div>
           </div>
@@ -523,7 +543,7 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
                     (RARITY_STYLES[activeDiffResult.item.rarity] ?? RARITY_STYLES.UNKNOWN).name
                   }`}
                 >
-                  {activeDiffResult.item.name || activeDiffResult.item.baseName}
+                  {itemDisplayName(activeDiffResult.item)}
                 </span>
                 <span className="rounded border border-poe-goldDim/50 bg-poe-gold/10 px-2 py-0.5 text-[11px] text-poe-gold">
                   → {SLOT_LABELS[activeDiffResult.equippedSlot] ?? activeDiffResult.equippedSlot}
@@ -672,7 +692,7 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
           {/* Flasks & Charms */}
           <div className="space-y-3 border-t border-poe-border pt-3">
             <div>
-              <div className="mb-1.5 text-[11px] font-medium text-zinc-400">药水与护符 (Flasks & Charms)</div>
+              <div className="mb-1.5 text-[11px] font-medium text-zinc-400">药水与护符</div>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
                 {flaskSlots.map((slot) => renderSlotTile(slot, 'h-16'))}
                 {charmSlots.map((slot) => renderSlotTile(slot, 'h-16'))}
@@ -682,7 +702,7 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
             {/* Jewels */}
             <div>
               <div className="mb-1.5 text-[11px] font-medium text-zinc-400">
-                珠宝插槽 (Jewels {jewelSlots.length > 0 ? `· ${jewelSlots.length}` : ''})
+                珠宝插槽{jewelSlots.length > 0 ? ` · ${jewelSlots.length}` : ''}
               </div>
               {jewelSlots.length > 0 ? (
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4">
@@ -709,9 +729,9 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
               >
                 {/* Rarity Header Bar */}
                 <div className={`border-b ${rarity.border} ${rarity.headerBg} px-4 py-3 text-center`}>
-                  <div className="mb-1 flex items-center justify-center gap-1.5">
+                  <div className="mb-1 flex flex-wrap items-center justify-center gap-1.5">
                     <span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${rarity.badge}`}>
-                      {rarity.label} · {item.rarity}
+                      {rarity.label}
                     </span>
                     {slotLabel && (
                       <span className="rounded border border-poe-border bg-black/40 px-1.5 py-0.5 text-[10px] text-zinc-300">
@@ -725,25 +745,32 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
                     )}
                   </div>
                   <div className={`text-lg font-bold leading-snug tracking-wide ${rarity.name}`}>
-                    {item.name || item.baseName}
+                    {itemDisplayName(item)}
                   </div>
-                  {item.name && item.baseName && item.name !== item.baseName && (
+                  {item.baseName && (
                     <div className={`text-sm font-medium opacity-90 ${rarity.name}`}>
-                      {item.baseName}
-                    </div>
-                  )}
-                  {inspectedEnrichment?.nameCn && (
-                    <div className="mt-0.5 text-xs font-medium text-poe-gold">
-                      {inspectedEnrichment.nameCn}
+                      {itemDisplayBase(item)}
                     </div>
                   )}
                 </div>
 
                 {/* Body Mods */}
                 <div className="space-y-3 p-4 text-center text-xs leading-relaxed">
+                  {/* Real item artwork */}
+                  {item.iconUrl && !failedIcons[item.iconUrl] && (
+                    <div className="flex justify-center">
+                      <img
+                        src={item.iconUrl}
+                        alt={item.name || item.baseName}
+                        onError={() => setFailedIcons((prev) => ({ ...prev, [item.iconUrl!]: true }))}
+                        className="max-h-24 max-w-[120px] rounded border border-poe-border/70 bg-black/50 object-contain p-1.5 shadow-inner"
+                      />
+                    </div>
+                  )}
+
                   {/* Base info row */}
                   <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-zinc-400">
-                    {item.type && <span>{item.type}</span>}
+                    {item.type && <span>{localizedText(item.type, item.typeCn)}</span>}
                     {item.itemLevel !== undefined && (
                       <span>
                         物品等级: <strong className="text-zinc-200">{item.itemLevel}</strong>
@@ -759,12 +786,15 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
                   {/* Rune & Enchant mods */}
                   {(item.runeMods.length > 0 || item.enchantMods.length > 0) && (
                     <div className="space-y-1 border-t border-poe-border/80 pt-2.5">
-                      {item.runeMods.map((mod, idx) => (
-                        <div key={`rune-${idx}`} className="text-[#52d1c9]">
+                      {localizedLines(item.runeMods, item.runeModsCn).map((mod, idx) => (
+                        <div key={`rune-${idx}`} className={`text-[#52d1c9] ${item.modifierDetails?.rune[idx]?.conditionMet === false ? 'opacity-55' : ''}`}>
                           {mod} <span className="text-[10px] opacity-70">(符文)</span>
+                          {item.modifierDetails?.rune[idx]?.conditionMet === false && (
+                            <span className="ml-1 text-[10px] text-zinc-400">（羈絆條件未滿足）</span>
+                          )}
                         </div>
                       ))}
-                      {item.enchantMods.map((mod, idx) => (
+                      {localizedLines(item.enchantMods, item.enchantModsCn).map((mod, idx) => (
                         <div key={`enc-${idx}`} className="text-[#c9b4e8]">
                           {mod} <span className="text-[10px] opacity-70">(附魔)</span>
                         </div>
@@ -775,7 +805,7 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
                   {/* Implicit mods */}
                   {item.implicitMods.length > 0 && (
                     <div className="space-y-1 border-t border-poe-border/80 pt-2.5">
-                      {item.implicitMods.map((mod, idx) => (
+                      {localizedLines(item.implicitMods, item.implicitModsCn).map((mod, idx) => (
                         <div key={`imp-${idx}`} className="text-[#8fb4ff]">
                           {mod} <span className="text-[10px] opacity-65">(固有)</span>
                         </div>
@@ -786,7 +816,7 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
                   {/* Explicit mods */}
                   {item.explicitMods.length > 0 ? (
                     <div className="space-y-1 border-t border-poe-border/80 pt-2.5">
-                      {item.explicitMods.map((mod, idx) => (
+                      {localizedLines(item.explicitMods, item.explicitModsCn).map((mod, idx) => (
                         <div key={`exp-${idx}`} className="font-medium text-[#88aaff]">
                           {mod}
                         </div>
@@ -802,7 +832,7 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
                   {item.corrupted && (
                     <div className="border-t border-poe-border/80 pt-2">
                       <span className="text-xs font-bold tracking-wider text-red-500">
-                        已腐化 · CORRUPTED
+                        已腐化
                       </span>
                     </div>
                   )}
@@ -890,9 +920,6 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
               <div className="text-sm font-medium text-zinc-300">
                 {SLOT_LABELS[selectedSlot] ?? selectedSlot} 为空
               </div>
-              <div className="mt-1 text-xs text-zinc-500">
-                点击其他已装备槽位、装备库中的物品，或使用上方一键导入功能添加装备
-              </div>
             </div>
           )}
         </section>
@@ -903,7 +930,7 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Package className="h-4 w-4 text-poe-gold" />
-            <h3 className="text-sm font-semibold text-zinc-100">装备库 (Item Pool)</h3>
+            <h3 className="text-sm font-semibold text-zinc-100">装备库</h3>
             <span className="rounded border border-poe-border bg-poe-surface px-2 py-0.5 text-[11px] text-zinc-400">
               {itemPool.length} 件
             </span>
@@ -932,7 +959,7 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
 
         {filteredPool.length === 0 ? (
           <div className="rounded-lg border border-dashed border-poe-border/70 bg-poe-bg/40 py-10 text-center text-xs text-zinc-500">
-            {itemPool.length === 0 ? '装备库为空，导入装备后将自动保存至此' : '没有匹配的装备'}
+            {itemPool.length === 0 ? '暂无装备' : '没有匹配的装备'}
           </div>
         ) : (
           <div className="grid gap-2.5 md:grid-cols-2 xl:grid-cols-3">
@@ -960,12 +987,12 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
                         <div className="flex items-center gap-1.5">
                           <span className={`h-2 w-2 shrink-0 rounded-full ${rarity.dot}`} />
                           <span className={`truncate text-xs font-semibold ${rarity.name}`}>
-                            {item.name || item.baseName}
+                            {itemDisplayName(item)}
                           </span>
                         </div>
                         {item.name && item.baseName && item.name !== item.baseName && (
                           <div className="truncate pl-3.5 text-[11px] text-zinc-400">
-                            {item.baseName}
+                            {itemDisplayBase(item)}
                           </div>
                         )}
                       </div>
@@ -983,7 +1010,7 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
 
                     {item.explicitMods.length > 0 && (
                       <div className="mt-2 space-y-0.5 border-t border-poe-border/60 pt-1.5 pl-0.5">
-                        {item.explicitMods.slice(0, 3).map((mod, idx) => (
+                        {localizedLines(item.explicitMods, item.explicitModsCn).slice(0, 3).map((mod, idx) => (
                           <div key={idx} className="truncate text-[11px] text-[#88aaff]">
                             {mod}
                           </div>

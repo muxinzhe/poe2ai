@@ -2,6 +2,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import type { Poe2DbEnrichment } from '../../../shared/types.js';
 import { atomicWriteFile } from './storage.js';
+import type { TranslatorService } from './translator.js';
 
 export type Poe2DbKind = Poe2DbEnrichment['kind'];
 
@@ -11,12 +12,16 @@ export interface Poe2DbServiceOptions {
   timeoutMs?: number;
   ttlMs?: number;
   baseUrl?: string;
+  minIntervalMs?: number;
+  cooldownMs?: number;
+  translator?: TranslatorService;
 }
 
-const DEFAULT_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const DEFAULT_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const DEFAULT_TIMEOUT_MS = 5_000;
 const DEFAULT_BASE_URL = 'https://poe2db.tw';
-const BATCH_CONCURRENCY = 5;
+const DEFAULT_MIN_INTERVAL_MS = 1_200; // >= 1.2s between live requests
+const DEFAULT_COOLDOWN_MS = 10 * 60 * 1000; // 10 min circuit-breaker on 403/429/503
 
 export function toPoe2DbSlug(name: string): string {
   const cleaned = name
@@ -95,17 +100,32 @@ function extractIconUrl(html: string): string | undefined {
   return undefined;
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, ms);
+    t.unref?.();
+  });
+}
+
 export class Poe2DbService {
   private readonly cachePath: string;
   private readonly fetchFn: typeof fetch;
   private readonly timeoutMs: number;
   private readonly ttlMs: number;
   private readonly baseUrl: string;
+  private readonly minIntervalMs: number;
+  private readonly cooldownMs: number;
+  private readonly translator?: TranslatorService;
 
   private cache: Record<string, Poe2DbEnrichment> | null = null;
   private readonly inFlight = new Map<string, Promise<Poe2DbEnrichment>>();
   private cacheLoadPromise: Promise<void> | null = null;
   private saveTimer: Promise<void> = Promise.resolve();
+
+  // Anti-ban protection: strict serial fetch queue + rate limit + 403/429/503 circuit breaker
+  private fetchQueue: Promise<void> = Promise.resolve();
+  private lastFetchAt = 0;
+  private blockedUntil = 0;
 
   constructor(options: Poe2DbServiceOptions) {
     this.cachePath = path.join(path.resolve(options.dataDir), 'poe2db-cache.json');
@@ -113,10 +133,33 @@ export class Poe2DbService {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
+    this.minIntervalMs = options.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS;
+    this.cooldownMs = options.cooldownMs ?? DEFAULT_COOLDOWN_MS;
+    this.translator = options.translator;
   }
 
   private cacheKey(kind: Poe2DbKind, name: string): string {
     return `${kind}:${name.trim().toLowerCase()}`;
+  }
+
+  private offlineNameCn(kind: Poe2DbKind, name: string): string | undefined {
+    if (!this.translator) return undefined;
+    if (kind === 'gem') return this.translator.translateGemName(name);
+    if (kind === 'passive') return this.translator.translatePassiveName(name);
+    return this.translator.translateItemName(name);
+  }
+
+  private buildFallback(kind: Poe2DbKind, name: string): Poe2DbEnrichment {
+    const slug = toPoe2DbSlug(name);
+    const nameCn = this.offlineNameCn(kind, name);
+    return {
+      query: name,
+      kind,
+      name,
+      ...(nameCn ? { nameCn } : {}),
+      url: `${this.baseUrl}/tw/${slug}`,
+      cachedAt: new Date().toISOString(),
+    };
   }
 
   private async ensureCacheLoaded(): Promise<void> {
@@ -157,36 +200,72 @@ export class Poe2DbService {
     return Date.now() - ts < this.ttlMs;
   }
 
-  private async fetchPage(url: string): Promise<string | null> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-    timer.unref?.();
-
-    try {
-      const response = await this.fetchFn(url, {
-        method: 'GET',
-        headers: {
-          'User-Agent': 'poe2ai/0.1 (metadata lookup)',
-          Accept: 'text/html,application/xhtml+xml',
-        },
-        signal: controller.signal,
-      });
-      if (!response.ok) {
-        return null;
+  private runSerializedFetch<T>(fn: () => Promise<T>): Promise<T> {
+    const task = this.fetchQueue.then(async () => {
+      if (this.minIntervalMs > 0 && this.lastFetchAt > 0) {
+        const elapsed = Date.now() - this.lastFetchAt;
+        if (elapsed < this.minIntervalMs) {
+          await sleep(this.minIntervalMs - elapsed);
+        }
       }
-      return await response.text();
-    } catch {
-      return null;
-    } finally {
-      clearTimeout(timer);
-    }
+      this.lastFetchAt = Date.now();
+      return fn();
+    });
+    this.fetchQueue = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
   }
 
+  private async fetchPage(url: string): Promise<{ html: string | null; blocked: boolean }> {
+    if (Date.now() < this.blockedUntil) {
+      return { html: null, blocked: true };
+    }
+
+    return this.runSerializedFetch(async () => {
+      if (Date.now() < this.blockedUntil) {
+        return { html: null, blocked: true };
+      }
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+      timer.unref?.();
+
+      try {
+        const response = await this.fetchFn(url, {
+          method: 'GET',
+          headers: {
+            'User-Agent': 'poe2ai/0.1 (single on-demand lookup)',
+            Accept: 'text/html,application/xhtml+xml',
+          },
+          signal: controller.signal,
+        });
+
+        if (response.status === 403 || response.status === 429 || response.status === 503) {
+          this.blockedUntil = Date.now() + this.cooldownMs;
+          return { html: null, blocked: true };
+        }
+        if (!response.ok) {
+          return { html: null, blocked: false };
+        }
+        return { html: await response.text(), blocked: false };
+      } catch {
+        return { html: null, blocked: false };
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+  }
+
+  /**
+   * Explicit single on-demand lookup (at most 1 HTTP request to /tw/<slug>, rate-limited & circuit-broken).
+   */
   async lookup(kind: Poe2DbKind, name: string): Promise<Poe2DbEnrichment> {
     const trimmedName = name.trim();
     const key = this.cacheKey(kind, trimmedName);
     const slug = toPoe2DbSlug(trimmedName);
-    const canonicalUrl = `${this.baseUrl}/us/${slug}`;
+    const twUrl = `${this.baseUrl}/tw/${slug}`;
 
     await this.ensureCacheLoaded();
     const cached = this.cache?.[key];
@@ -201,45 +280,27 @@ export class Poe2DbService {
 
     const promise = (async (): Promise<Poe2DbEnrichment> => {
       try {
-        const [cnHtml, usHtml] = await Promise.all([
-          this.fetchPage(`${this.baseUrl}/cn/${slug}`),
-          this.fetchPage(canonicalUrl),
-        ]);
-
-        const fallback: Poe2DbEnrichment = {
-          query: trimmedName,
-          kind,
-          name: trimmedName,
-          url: canonicalUrl,
-          cachedAt: new Date().toISOString(),
-        };
-
-        if (!cnHtml && !usHtml) {
-          // Do not poison the 7-day cache on complete network failure
-          return fallback;
+        const { html: twHtml } = await this.fetchPage(twUrl);
+        if (!twHtml) {
+          return this.buildFallback(kind, trimmedName);
         }
 
-        const cnTitle = cnHtml ? extractTitle(cnHtml) : undefined;
-        const usTitle = usHtml ? extractTitle(usHtml) : undefined;
+        const cnTitle = extractTitle(twHtml) ?? this.offlineNameCn(kind, trimmedName);
         const description =
-          (usHtml ? extractMetaContent(usHtml, 'description') ?? extractMetaContent(usHtml, 'og:description') : undefined) ??
-          (cnHtml ? extractMetaContent(cnHtml, 'description') ?? extractMetaContent(cnHtml, 'og:description') : undefined);
-        const iconUrl =
-          (usHtml ? extractIconUrl(usHtml) : undefined) ??
-          (cnHtml ? extractIconUrl(cnHtml) : undefined);
-        const tags =
-          (usHtml ? extractTags(usHtml) : undefined) ??
-          (cnHtml ? extractTags(cnHtml) : undefined);
+          extractMetaContent(twHtml, 'description') ??
+          extractMetaContent(twHtml, 'og:description');
+        const iconUrl = extractIconUrl(twHtml);
+        const tags = extractTags(twHtml);
 
         const enrichment: Poe2DbEnrichment = {
           query: trimmedName,
           kind,
-          name: usTitle || trimmedName,
+          name: trimmedName,
           ...(cnTitle ? { nameCn: cnTitle } : {}),
           ...(description ? { description } : {}),
           ...(tags ? { tags } : {}),
           ...(iconUrl ? { iconUrl } : {}),
-          url: canonicalUrl,
+          url: twUrl,
           cachedAt: new Date().toISOString(),
         };
 
@@ -247,13 +308,7 @@ export class Poe2DbService {
         await this.persistCache();
         return enrichment;
       } catch {
-        return {
-          query: trimmedName,
-          kind,
-          name: trimmedName,
-          url: canonicalUrl,
-          cachedAt: new Date().toISOString(),
-        };
+        return this.buildFallback(kind, trimmedName);
       } finally {
         this.inFlight.delete(key);
       }
@@ -263,28 +318,27 @@ export class Poe2DbService {
     return promise;
   }
 
+  /**
+   * Safe cache/offline-only batch lookup: NEVER bulk-scrapes poe2db.tw.
+   * Returns locally cached entries or offline dictionary enrichments with canonical poe2db.tw links.
+   */
   async batchLookup(
     items: Array<{ kind: Poe2DbKind; name: string }>,
   ): Promise<Record<string, Poe2DbEnrichment>> {
-    const unique = new Map<string, { kind: Poe2DbKind; name: string }>();
-    for (const item of items) {
-      if (!item?.name?.trim()) continue;
-      const key = this.cacheKey(item.kind, item.name);
-      if (!unique.has(key)) {
-        unique.set(key, { kind: item.kind, name: item.name.trim() });
-      }
-    }
-
-    const entries = [...unique.entries()];
+    await this.ensureCacheLoaded();
     const results: Record<string, Poe2DbEnrichment> = {};
 
-    for (let i = 0; i < entries.length; i += BATCH_CONCURRENCY) {
-      const slice = entries.slice(i, i + BATCH_CONCURRENCY);
-      const resolved = await Promise.all(
-        slice.map(async ([key, item]) => [key, await this.lookup(item.kind, item.name)] as const),
-      );
-      for (const [key, value] of resolved) {
-        results[key] = value;
+    for (const item of items) {
+      if (!item?.name?.trim()) continue;
+      const trimmed = item.name.trim();
+      const key = this.cacheKey(item.kind, trimmed);
+      if (results[key]) continue;
+
+      const cached = this.cache?.[key];
+      if (cached && this.isFresh(cached)) {
+        results[key] = cached;
+      } else {
+        results[key] = this.buildFallback(item.kind, trimmed);
       }
     }
 

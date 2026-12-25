@@ -1,19 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
-  ArrowDownUp,
   CheckCircle2,
+  ChevronDown,
+  Download,
   GitFork,
   Loader2,
+  PanelLeftOpen,
   Plus,
   RefreshCw,
   Shield,
   ShieldCheck,
   Sparkles,
+  Upload,
   UserCheck,
   X,
 } from 'lucide-react';
 import type {
+  CalculationSelection,
   GemCatalogEntry,
   ImportItemResult,
   PassiveTreeData,
@@ -23,6 +27,7 @@ import type {
   StoredBuildMeta,
 } from '../../shared/types';
 import { api, type HealthResponse } from './api/client';
+import { localizedText } from '../../shared/localization';
 import { BuildSidebar } from './components/BuildSidebar';
 import { ImportExportModal, type ImportExportTab } from './components/ImportExportModal';
 import { StatsPanel } from './components/StatsPanel';
@@ -65,8 +70,23 @@ export default function App() {
   const [refreshingBuildId, setRefreshingBuildId] = useState<string | null>(null);
   const [lastImportResult, setLastImportResult] = useState<ImportItemResult | null>(null);
 
-  // Center navigation & lazy-loaded passive tree cache
+  // Center navigation & overlay drawer state (starts collapsed so workspace has full width)
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<CenterTab>('passive');
+
+  const toggleSidebar = useCallback(() => {
+    setSidebarOpen((prev) => !prev);
+  }, []);
+
+  // Escape closes left build drawer
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSidebarOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [sidebarOpen]);
   const [treeData, setTreeData] = useState<PassiveTreeData | null>(null);
   const [treeLoading, setTreeLoading] = useState(false);
   const treeRequestedRef = useRef(false);
@@ -376,11 +396,11 @@ export default function App() {
 
   // Domain View Callbacks
   const handleToggleNode = useCallback(
-    async (nodeId: number) => {
+    async (nodeId: number, allocMode?: number) => {
       if (!activeBuild) return;
       setBusy(true);
       try {
-        const detail = await api.builds.togglePassive(activeBuild.meta.id, nodeId);
+        const detail = await api.builds.togglePassive(activeBuild.meta.id, nodeId, allocMode);
         applyBuildDetail(detail);
       } catch (err) {
         showToast('error', err instanceof Error ? err.message : '切换天赋节点失败');
@@ -391,15 +411,15 @@ export default function App() {
     [activeBuild, applyBuildDetail, showToast]
   );
 
-  const handleSelectMainSkill = useCallback(
-    async (groupIndex: number) => {
+  const handleConfigureCalculation = useCallback(
+    async (selection: CalculationSelection) => {
       if (!activeBuild) return;
       setBusy(true);
       try {
-        const detail = await api.builds.setMainSkill(activeBuild.meta.id, groupIndex);
+        const detail = await api.builds.configureCalculation(activeBuild.meta.id, selection);
         applyBuildDetail(detail);
       } catch (err) {
-        showToast('error', err instanceof Error ? err.message : '切换主技能失败');
+        showToast('error', err instanceof Error ? err.message : '更新傷害計算選擇失敗');
       } finally {
         setBusy(false);
       }
@@ -407,40 +427,16 @@ export default function App() {
     [activeBuild, applyBuildDetail, showToast]
   );
 
-  const handleToggleGroup = useCallback(
-    async (groupIndex: number, enabled: boolean) => {
+  const handleRemoveGem = useCallback(
+    async (groupIndex: number, gemIndex: number) => {
       if (!activeBuild) return;
       setBusy(true);
       try {
-        const detail = await api.builds.toggleSkillGroup(
-          activeBuild.meta.id,
-          groupIndex,
-          enabled
-        );
+        const detail = await api.builds.removeGem(activeBuild.meta.id, { groupIndex, gemIndex });
         applyBuildDetail(detail);
       } catch (err) {
-        showToast('error', err instanceof Error ? err.message : '切换技能组状态失败');
-      } finally {
-        setBusy(false);
-      }
-    },
-    [activeBuild, applyBuildDetail, showToast]
-  );
-
-  const handleToggleGem = useCallback(
-    async (groupIndex: number, gemIndex: number, enabled: boolean) => {
-      if (!activeBuild) return;
-      setBusy(true);
-      try {
-        const detail = await api.builds.toggleGem(
-          activeBuild.meta.id,
-          groupIndex,
-          gemIndex,
-          enabled
-        );
-        applyBuildDetail(detail);
-      } catch (err) {
-        showToast('error', err instanceof Error ? err.message : '切换宝石状态失败');
+        showToast('error', err instanceof Error ? err.message : '移除寶石失敗');
+        throw err;
       } finally {
         setBusy(false);
       }
@@ -458,6 +454,7 @@ export default function App() {
         showToast('success', '已添加技能组');
       } catch (err) {
         showToast('error', err instanceof Error ? err.message : '添加技能组失败');
+        throw err;
       } finally {
         setBusy(false);
       }
@@ -548,19 +545,6 @@ export default function App() {
     []
   );
 
-  const handleBatchLookupPoe2Db = useCallback(
-    async (
-      items: Array<{ kind: 'gem' | 'item' | 'passive'; name: string }>
-    ): Promise<Record<string, Poe2DbEnrichment>> => {
-      try {
-        return await api.batchLookupPoe2Db(items);
-      } catch {
-        return {};
-      }
-    },
-    []
-  );
-
   const handleSearchGemCatalog = useCallback(async (query: string): Promise<GemCatalogEntry[]> => {
     try {
       return await api.searchGems(query, 60);
@@ -571,7 +555,10 @@ export default function App() {
 
   const classOptions = useMemo(() => {
     if (treeData && treeData.classes.length > 0) {
-      return treeData.classes.map((c) => ({ id: c.id, name: c.name }));
+      return treeData.classes.map((c) => ({
+        id: c.id,
+        name: localizedText(c.name, c.nameCn),
+      }));
     }
     return DEFAULT_POE2_CLASSES;
   }, [treeData]);
@@ -589,22 +576,27 @@ export default function App() {
     : 'PoB-PoE2 引擎初始化中...';
 
   const activeClassBadge = activeBuild
-    ? activeBuild.state.ascendClassName && activeBuild.state.ascendClassName !== 'None'
-      ? `${activeBuild.state.className} · ${activeBuild.state.ascendClassName}`
-      : activeBuild.state.className
+    ? (() => {
+        const cls = activeBuild.state.classNameCn || activeBuild.state.className;
+        const asc =
+          activeBuild.state.ascendClassName && activeBuild.state.ascendClassName !== 'None'
+            ? activeBuild.state.ascendClassNameCn || activeBuild.state.ascendClassName
+            : '';
+        return asc ? `${cls} · ${asc}` : cls;
+      })()
     : '';
 
-  const tabs: Array<{ id: CenterTab; label: string; en: string; icon: React.ReactNode }> = [
-    { id: 'passive', label: '天赋树', en: 'Passive Tree', icon: <GitFork className="h-3.5 w-3.5" /> },
-    { id: 'skills', label: '技能宝石', en: 'Skills & Supports', icon: <Sparkles className="h-3.5 w-3.5" /> },
-    { id: 'equipment', label: '装备 & 一键导入', en: 'Equipment', icon: <Shield className="h-3.5 w-3.5" /> },
+  const tabs: Array<{ id: CenterTab; label: string; icon: React.ReactNode }> = [
+    { id: 'passive', label: '天赋树', icon: <GitFork className="h-3.5 w-3.5" /> },
+    { id: 'skills', label: '技能宝石', icon: <Sparkles className="h-3.5 w-3.5" /> },
+    { id: 'equipment', label: '装备', icon: <Shield className="h-3.5 w-3.5" /> },
   ];
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-poe-bg text-[#e8e1d5]">
       {/* Top Header Bar */}
       <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-poe-gold/20 bg-gradient-to-r from-[#0e1118] via-[#121621] to-[#0e1118] px-4 shadow-[0_2px_18px_rgba(0,0,0,0.45)]">
-        {/* Left: Brand & Active Build Context */}
+        {/* Left: Brand & Active Build Switcher */}
         <div className="flex items-center gap-3 min-w-0">
           <div className="flex items-center gap-2 shrink-0 pr-3 border-r border-poe-border/80">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-poe-gold/45 bg-gradient-to-br from-[#2a2214] to-[#12151e] shadow-[0_0_12px_rgba(200,169,110,0.2)]">
@@ -624,14 +616,47 @@ export default function App() {
             </div>
           </div>
 
-          {activeBuild ? (
-            <div className="flex items-center gap-2.5 min-w-0">
-              <h1
-                className="truncate text-sm font-semibold text-[#f3e8d2] max-w-[180px] sm:max-w-[260px]"
-                title={activeBuild.meta.name}
-              >
-                {activeBuild.meta.name}
-              </h1>
+          {/* Unified Active Build Switcher -> opens left overlay Build Library Drawer */}
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            className={`group flex items-center gap-2 min-w-0 rounded-lg border px-2.5 py-1.5 text-left transition ${
+              sidebarOpen
+                ? 'border-poe-gold/60 bg-poe-gold/15 text-[#f3dfb7]'
+                : 'border-poe-border/90 bg-[#141824] text-[#f3e8d2] hover:border-poe-gold/45 hover:bg-[#191e2d]'
+            }`}
+            title="点击展开/收起角色与 BD 库（切换、新建、导入、管理）"
+            aria-expanded={sidebarOpen}
+          >
+            <PanelLeftOpen className="h-3.5 w-3.5 shrink-0 text-poe-gold" />
+            <span className="truncate text-xs font-semibold max-w-[160px] sm:max-w-[230px]">
+              {activeBuild ? activeBuild.meta.name : '角色与 BD 库'}
+            </span>
+            <span className="num shrink-0 rounded bg-black/40 px-1.5 py-0.5 text-[10px] text-poe-gold">
+              {builds.length}
+            </span>
+            <ChevronDown
+              className={`h-3.5 w-3.5 shrink-0 text-zinc-400 transition-transform ${
+                sidebarOpen ? 'rotate-180 text-poe-gold' : ''
+              }`}
+            />
+          </button>
+
+          {activeBuild && (
+            <div className="flex items-center gap-2 min-w-0">
+              {activeBuild.meta.source.type === 'poe_oauth' && (
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshPoeBuild(activeBuild.meta.id)}
+                  disabled={refreshingBuildId === activeBuild.meta.id}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 transition hover:bg-emerald-500/20 disabled:opacity-50"
+                  title="一键从 PoE 官方同步刷新当前角色数据"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${refreshingBuildId === activeBuild.meta.id ? 'animate-spin' : ''}`}
+                  />
+                </button>
+              )}
               {activeClassBadge && (
                 <span className="hidden md:inline-flex shrink-0 items-center rounded border border-poe-gold/30 bg-poe-gold/10 px-2 py-0.5 text-[11px] font-medium text-[#e9d2a2]">
                   {activeClassBadge}
@@ -657,31 +682,31 @@ export default function App() {
               </div>
               {busy && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-poe-gold/80" />}
             </div>
-          ) : (
-            <span className="text-xs text-zinc-500 truncate">尚未选中角色 / BD</span>
           )}
         </div>
 
-        {/* Right: PoE OAuth Pill & Quick Actions */}
+        {/* Right: PoE OAuth Pill & Distinct Import / Export Actions */}
         <div className="flex items-center gap-2 shrink-0">
           {authStatus.authenticated ? (
             <button
               type="button"
-              onClick={() => openImportModal('poe')}
+              onClick={() => {
+                setSidebarOpen(false);
+                openImportModal('poe');
+              }}
               className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-3 py-1.5 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/20"
-              title="打开 PoE 官方角色列表与刷新"
+              title="管理 PoE 账号登录态与官方角色同步"
             >
               <UserCheck className="h-3.5 w-3.5" />
-              <span className="max-w-[120px] truncate">{authStatus.accountName || 'PoE 已登录'}</span>
-              <span className="border-l border-emerald-500/35 pl-1.5 text-emerald-200/90 inline-flex items-center gap-1">
-                <RefreshCw className="h-3 w-3" />
-                <span>刷新角色</span>
-              </span>
+              <span className="max-w-[130px] truncate">{authStatus.accountName || 'PoE 已登录'}</span>
             </button>
           ) : (
             <button
               type="button"
-              onClick={() => openImportModal('poe')}
+              onClick={() => {
+                setSidebarOpen(false);
+                openImportModal('poe');
+              }}
               className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-poe-border bg-[#151924] px-3 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-poe-gold/45 hover:text-poe-gold"
             >
               <ShieldCheck className="h-3.5 w-3.5 text-poe-gold/80" />
@@ -691,40 +716,70 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => openImportModal(activeBuild ? 'export' : 'url')}
+            onClick={() => {
+              setSidebarOpen(false);
+              openImportModal('url');
+            }}
             className="poe-btn-ghost inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs"
+            title="从 PoE 官方、忍者网、分享码或 .build 文件导入角色"
           >
-            <ArrowDownUp className="h-3.5 w-3.5 text-poe-gold" />
-            <span>导入 / 导出</span>
+            <Download className="h-3.5 w-3.5 text-poe-gold" />
+            <span>导入</span>
           </button>
 
           <button
             type="button"
-            onClick={() => setNewBuildModalOpen(true)}
-            className="poe-btn-gold inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs"
+            disabled={!activeBuild}
+            onClick={() => {
+              setSidebarOpen(false);
+              openImportModal('export');
+            }}
+            className="poe-btn-gold inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs disabled:opacity-45"
+            title="导出当前构筑到 PoE2 游戏 BuildPlanner (.build) 或生成 PoB 分享码"
           >
-            <Plus className="h-3.5 w-3.5" />
-            <span>新建角色</span>
+            <Upload className="h-3.5 w-3.5" />
+            <span>导出到游戏</span>
           </button>
         </div>
       </header>
 
-      {/* 3-Column Workspace */}
-      <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* Left Column: Build Library Sidebar */}
-        <div className="w-[260px] xl:w-[280px] shrink-0 h-full overflow-hidden">
+      {/* Main Workspace with Floating Left Build Drawer */}
+      <div className="relative flex flex-1 min-h-0 overflow-hidden">
+        {/* Left Overlay Drawer: Build Library */}
+        {sidebarOpen && (
+          <div
+            className="absolute inset-0 z-30 bg-black/50 backdrop-blur-[1px] transition-opacity"
+            onClick={() => setSidebarOpen(false)}
+          />
+        )}
+        <div
+          className={`absolute inset-y-0 left-0 z-40 w-[300px] max-w-[85vw] transform transition-transform duration-200 ease-out ${
+            sidebarOpen ? 'translate-x-0' : '-translate-x-full pointer-events-none'
+          }`}
+          aria-hidden={!sidebarOpen}
+        >
           <BuildSidebar
             builds={builds}
             activeBuildId={activeBuild?.meta.id ?? null}
             loading={buildsLoading}
             refreshingBuildId={refreshingBuildId}
-            onSelectBuild={(id) => void handleSelectBuild(id)}
-            onCreateBuild={() => setNewBuildModalOpen(true)}
+            onSelectBuild={(id) => {
+              setSidebarOpen(false);
+              void handleSelectBuild(id);
+            }}
+            onCreateBuild={() => {
+              setSidebarOpen(false);
+              setNewBuildModalOpen(true);
+            }}
             onRenameBuild={handleRenameBuild}
             onDuplicateBuild={handleDuplicateBuild}
             onDeleteBuild={handleDeleteBuild}
             onRefreshPoeBuild={handleRefreshPoeBuild}
-            onOpenImportModal={() => openImportModal('poe')}
+            onOpenImportModal={() => {
+              setSidebarOpen(false);
+              openImportModal('poe');
+            }}
+            onCollapse={() => setSidebarOpen(false)}
           />
         </div>
 
@@ -750,9 +805,6 @@ export default function App() {
                       {item.icon}
                     </span>
                     <span>{item.label}</span>
-                    <span className="hidden lg:inline text-[10px] text-zinc-500 font-normal">
-                      ({item.en})
-                    </span>
                   </button>
                 );
               })}
@@ -785,12 +837,8 @@ export default function App() {
                     <Sparkles className="h-7 w-7 text-poe-gold" />
                   </div>
                   <h2 className="text-lg font-bold tracking-wide text-[#f4e4c4]">
-                    欢迎使用 PoE2AI
+                    PoE2AI
                   </h2>
-                  <p className="mt-2 text-xs leading-relaxed text-zinc-400">
-                    基于 headless PathOfBuilding-PoE2 引擎的流放之路 2 构建库与实时数值计算器。你可以从官方账号直接同步角色，导入
-                    poe.ninja / 分享码 / .build 文件，或新建一个空白角色开始构筑。
-                  </p>
                   <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
                     <button
                       type="button"
@@ -821,9 +869,11 @@ export default function App() {
             ) : activeTab === 'passive' ? (
               <div className="h-full w-full overflow-hidden">
                 <PassiveTreeView
+                  buildId={activeBuild.meta.id}
                   treeData={treeData}
                   treeLoading={treeLoading}
                   allocatedNodeIds={activeBuild.state.allocatedNodeIds}
+                  allocatedNodeModes={activeBuild.state.allocatedNodeModes}
                   classId={activeBuild.state.classId}
                   ascendClassId={activeBuild.state.ascendClassId}
                   className={activeBuild.state.className}
@@ -836,15 +886,12 @@ export default function App() {
             ) : activeTab === 'skills' ? (
               <div className="h-full w-full overflow-y-auto">
                 <SkillsView
+                  key={activeBuild.meta.id}
                   skillGroups={activeBuild.state.skillGroups}
-                  mainSocketGroup={activeBuild.state.mainSocketGroup}
                   busy={busy}
-                  onSelectMainSkill={handleSelectMainSkill}
-                  onToggleGroup={handleToggleGroup}
-                  onToggleGem={handleToggleGem}
+                  onRemoveGem={handleRemoveGem}
                   onAddSocketGroup={handleAddSocketGroup}
                   onLookupPoe2Db={handleLookupPoe2Db}
-                  onBatchLookupPoe2Db={handleBatchLookupPoe2Db}
                   onSearchGemCatalog={handleSearchGemCatalog}
                 />
               </div>
@@ -871,6 +918,10 @@ export default function App() {
           <StatsPanel
             stats={activeBuild?.state.stats ?? null}
             level={activeBuild?.state.level}
+            skillGroups={activeBuild?.state.skillGroups}
+            calculationOutput={activeBuild?.state.calculationOutput}
+            busy={busy}
+            onConfigureCalculation={handleConfigureCalculation}
             lastImportResult={lastImportResult}
             onDismissDelta={() => setLastImportResult(null)}
           />
