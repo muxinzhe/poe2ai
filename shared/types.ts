@@ -243,3 +243,42 @@ export interface GemCatalogEntry {
   description?: string;
   maxLevel: number;
 }
+
+// Frontend View Component Prop Contracts (shared between App shell and domain views)
+export interface PassiveTreeViewProps {
+  treeData: PassiveTreeData | null;
+  treeLoading: boolean;
+  allocatedNodeIds: number[];
+  classId: number;
+  ascendClassId: number;
+  className: string;
+  ascendClassName: string;
+  busy?: boolean;
+  onToggleNode: (nodeId: number) => Promise<void> | void;
+  onLookupPoe2Db?: (kind: 'passive', name: string) => Promise<Poe2DbEnrichment | null>;
+}
+
+export interface SkillsViewProps {
+  skillGroups: SkillGroupInfo[];
+  mainSocketGroup: number;
+  busy?: boolean;
+  onSelectMainSkill: (groupIndex: number) => Promise<void> | void;
+  onToggleGroup: (groupIndex: number, enabled: boolean) => Promise<void> | void;
+  onToggleGem: (groupIndex: number, gemIndex: number, enabled: boolean) => Promise<void> | void;
+  onAddSocketGroup: (pasteText: string) => Promise<void> | void;
+  onLookupPoe2Db: (kind: 'gem', name: string) => Promise<Poe2DbEnrichment | null>;
+  onBatchLookupPoe2Db: (items: Array<{ kind: 'gem' | 'item' | 'passive'; name: string }>) => Promise<Record<string, Poe2DbEnrichment>>;
+  onSearchGemCatalog: (query: string) => Promise<GemCatalogEntry[]>;
+}
+
+export interface EquipmentViewProps {
+  equippedItems: Record<string, ItemInfo>;
+  itemPool: ItemInfo[];
+  stats: BuildStatsSummary;
+  busy?: boolean;
+  lastImportResult?: ImportItemResult | null;
+  onImportItem: (rawText: string, slotName?: string, equip?: boolean) => Promise<ImportItemResult | null>;
+  onEquipItem: (itemId: number, slotName?: string) => Promise<void> | void;
+  onRemoveItem: (itemId: number) => Promise<void> | void;
+  onLookupPoe2Db: (kind: 'item', name: string) => Promise<Poe2DbEnrichment | null>;
+}
