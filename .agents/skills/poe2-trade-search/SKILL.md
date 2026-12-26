@@ -1,6 +1,6 @@
 ---
 name: poe2-trade-search
-description: 将玩家的模糊装备需求（如“2D以内的血盾精魂衣”“给电法找双30移速补冰抗的鞋”“预算内提升最大的法杖”“开荒50级能穿的过渡装”）转化为《流放之路2》（PoE2）官方市集高级搜索，通过严格限速的官方 OAuth Trade2 API 亲自拉取真实在售结果，结合本地 PoB（engine/lab.lua）测算每件装备的真实收益与利弊，并输出清晰的结果对比表、每件装备的优缺点分析及国际服/台服一键直达链接。
+description: 将玩家的模糊装备需求（如“2D以内的血盾精魂衣”“给电法找双30移速补冰抗的鞋”“预算内提升最大的法杖”“开荒50级能穿的过渡装”）转化为《流放之路2》（PoE2）官方市集高级搜索，通过严格限速的官方 OAuth Trade2 API 亲自拉取真实在售结果，结合本地 PoB（engine/lab.lua）测算每件装备的真实收益与利弊，并输出清晰的结果对比表、每件装备的优缺点分析及官方市集一键直达链接。
 ---
 
 # PoE2 装备高级搜索与选货助手（`poe2-trade-search`）
@@ -55,7 +55,7 @@ description: 将玩家的模糊装备需求（如“2D以内的血盾精魂衣�
 ### 第 3 步：执行限速实查（`live-search`）
 ```bash
 node .agents/skills/poe2-trade-search/scripts/trade_helper.mjs live-search /tmp/trade-query.json \
-  --league "<赛季名>" --limit 10 --site both --out /tmp/trade-results.json
+  --league "<赛季名>" --limit 10 --out /tmp/trade-results.json
 ```
 - **0 件 / 货太少时的自动兜底（最多 1–2 次）**：
   - 若 `totalMatches == 0` 或有效货 `< 3` 件，按代价从低到高自动微调一次（如 `securable` → `available`、取消 `corrupted: false`、或把 `Weighted Sum` 最低分/价格略放宽），重跑一次 `live-search` 并向玩家说明放宽了哪一项。
@@ -78,7 +78,7 @@ node .agents/skills/poe2-trade-search/scripts/trade_helper.mjs live-search /tmp/
 
 ### 第 6 步：按标准格式交付结果（表 + 利弊 + 链接）
 每次交付必须包含以下 4 块，精炼直白、一眼能做决定：
-1. **搜索条件与命中概况**：一句话说明本次搜索策略、命中总数（如「共命中 142 件，已实测前 10 件并精选 Top 5」），并给出**完整搜索页总链接**（国际服 / 台服）。
+1. **搜索条件与命中概况**：一句话说明本次搜索策略、命中总数（如「共命中 142 件，已实测前 10 件并精选 Top 5」），并给出**官方市集完整搜索页总链接**（默认国际服 `www.pathofexile.com/trade2`；注：`pathofexile.tw` 为台服独立账号体系，国际服账号无法登录，仅在玩家明确要求台服站时附带 `--site tw`）。
 2. **候选装备结果对比表**：Markdown 表格，清晰列出：
    - 排名 / 装备名（底材）
    - 标价 & 交易方式（直购/面交 + 金币费）

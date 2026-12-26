@@ -5,10 +5,10 @@
  * Offline commands (zero network):
  *   search-stats <query> [--type explicit|implicit|pseudo|enchant|rune|desecrated|fractured|crafted|skill|all] [--limit 20]
  *   validate <query.json | ->
- *   build-url <query.json | -> [--league "Conquerors of Wraeclast"] [--site both|intl|tw]
+ *   build-url <query.json | -> [--league "Conquerors of Wraeclast"] [--site intl|tw|both]
  *
  * Rate-limited live command (reuses poe2ai official OAuth `account:trade` token in `data/auth.json`):
- *   live-search <query.json | -> [--league "Conquerors of Wraeclast"] [--limit 10] [--site both|intl|tw] [--out /tmp/trade-results.json]
+ *   live-search <query.json | -> [--league "Conquerors of Wraeclast"] [--limit 10] [--site intl|tw|both] [--out /tmp/trade-results.json]
  *
  * Safety guardrails for `live-search`:
  *   - Strictly sequential; never sends parallel requests.
@@ -145,7 +145,7 @@ function encodeTradeQueryId(innerQuery) {
   return zlib.gzipSync(Buffer.from(json, 'utf8')).toString('base64url');
 }
 
-function buildTradeUrls(league, queryId, site = 'both') {
+function buildTradeUrls(league, queryId, site = 'intl') {
   const encodedLeague = encodeURIComponent(league);
   const urls = {};
   if (site === 'both' || site === 'intl') {
@@ -478,7 +478,7 @@ function cmdValidate(args) {
 
 function cmdBuildUrl(args) {
   let league = DEFAULT_LEAGUE;
-  let site = 'both';
+  let site = 'intl';
   let fileArg = null;
 
   for (let i = 0; i < args.length; i++) {
@@ -825,7 +825,7 @@ function convertTradeEntry(entry, baseQuery, league, site, zhMap) {
 async function cmdLiveSearch(args) {
   let league = DEFAULT_LEAGUE;
   let limit = 10;
-  let site = 'both';
+  let site = 'intl';
   let outFile = null;
   let fileArg = null;
 

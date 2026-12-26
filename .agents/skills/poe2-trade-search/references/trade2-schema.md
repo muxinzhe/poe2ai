@@ -17,16 +17,14 @@ node .agents/skills/poe2-trade-search/scripts/trade_helper.mjs search-stats "空
 # 2) 校验 JSON（检查所有 stat ID、category、status、复杂度 <= 200）
 node .agents/skills/poe2-trade-search/scripts/trade_helper.mjs validate /tmp/query.json
 
-# 3) 校验并生成国际服 + 台服离线直达链接（0 网络请求）
+# 3) 校验并生成官方市集离线直达链接（0 网络请求，默认国际服 www.pathofexile.com）
 node .agents/skills/poe2-trade-search/scripts/trade_helper.mjs build-url /tmp/query.json \
-  --league "Conquerors of Wraeclast" \
-  --site both
+  --league "Conquerors of Wraeclast"
 
 # 4) 限速实查市集在售结果（复用 data/auth.json 官方 OAuth，拉取前 N 件 + 单件直达链接 + PoB itemString）
 node .agents/skills/poe2-trade-search/scripts/trade_helper.mjs live-search /tmp/query.json \
   --league "Conquerors of Wraeclast" \
   --limit 10 \
-  --site both \
   --out /tmp/trade-results.json
 ```
 
@@ -38,8 +36,8 @@ node .agents/skills/poe2-trade-search/scripts/trade_helper.mjs live-search /tmp/
 - OAuth token 过期时自动使用 `refresh_token` 续期；缺失时提示玩家在 `http://localhost:5173` 点一次「官方登录」。
 
 - `--type` 可选：`all`（默认）、`explicit`、`implicit`、`pseudo`、`enchant`、`rune`（游戏内显示为 Augment）、`desecrated`、`fractured`、`crafted`、`skill`、`sanctum`。
-- `--site` 可选：`both`（默认，输出国际服 `www.pathofexile.com` 与台服 `pathofexile.tw`）、`intl`、`tw`。
-- `--league`：玩家未指定赛季时，优先参考角色所属赛季或当前主赛季；URL 采用 PoE2 官方原生 Base64URL-Gzip 路径格式（`/trade2/search/poe2/<League>/<queryId>`），简洁且国际服/台服通用。
+- `--site` 可选：`intl`（默认，国际服 `www.pathofexile.com`）、`tw`（台服独立站 `pathofexile.tw`，国际服账号无法登录）、`both`。
+- `--league`：玩家未指定赛季时，优先参考角色所属赛季或当前主赛季；URL 采用 PoE2 官方原生 Base64URL-Gzip 路径格式（`/trade2/search/poe2/<League>/<queryId>`）。
 
 ### `sort` 排序坑点（已实测核实）
 - GGG Trade2 API 要求按加权总分排序时，**必须把主 `weight` 组放在 `stats[0]` 并用 `"sort": { "statgroup.0": "desc" }`**（若放 `stats[1]` 传 `statgroup.1` 会报 `Unknown sort key`）。`trade_helper.mjs` 会自动重排并修正。
