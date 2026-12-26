@@ -1,34 +1,34 @@
-# Equipment Affix Priority Format (`<Notes>`)
+# 装备词条优先级格式规范（写入 `<Notes>`）
 
-In `poe2ai`, the build's native PoB `<Notes>` text is rendered directly at the bottom of the **Equipment (`装备`)** page as clean slot cards.
+在 `poe2ai` 中，角色原生的 PoB `<Notes>` 内容会直接渲染在**装备页最下方**的「词条优先级与备注」栏。
 
-Keep `<Notes>` focused on **actionable gear purchasing / crafting affix priorities** — do NOT duplicate passive tree lists, full skill rosters, or long chat commentary that already live in the Passive/Skills views or the conversation.
+这里只写**市集买装 / 做装时各部位的词条优先级**，不要重复堆砌已经在天赋页、技能页或对话中呈现过的长段说明。
 
-## Formatting Rules
+## 排版规则
 
-1. Use `### <部位>（<核心底材/暗金提示>）` for each slot that needs attention; the UI automatically arranges multiple `###` sections into a clean 2-column grid of slot cards.
-2. Use these exact tier prefixes so the UI renders color-coded priority badges:
-   - `- **P0 必选**：...` (amber badge — hard breakpoints: resists, spirit, attributes, mandatory `+技能等級`, core unique roll threshold)
-   - `- **P1 核心**：...` (blue badge — highest value DPS/EHP affixes, ideally with real PoB-measured gains like `+100 ES ≈ +5.8% EHP`)
-   - `- **P2 补强**：...` (neutral badge — nice-to-have stats when budget allows)
-   - `- **避坑**：...` (red badge — dead/harmful mods to avoid when shopping)
-3. Keep each slot concise (3–4 bullet lines). If you placed a reference target item in the Item Pool for comparison, mention `参考装已加入装备库` in the slot heading.
+1. 每个部位用 `### <部位>（<核心底材/暗金提示>）` 作为标题；存在多个 `###` 区块时，前端会自动按两列卡片排布。
+2. 词条层级统一使用以下 4 个前缀，前端会自动渲染对应的分色标签：
+   - `- **P0 必选**：...`（琥珀色标签 — 硬门槛：抗性缺口、精魂、属性门槛、核心 `+技能等級`、必须暗金的关键数值 Roll）
+   - `- **P1 核心**：...`（蓝色标签 — 性价比最高的增伤/生存词条，尽量附带 PoB 实测收益，如 `+100 ES ≈ +5.8% EHP`）
+   - `- **P2 补强**：...`（灰色标签 — 预算充足时的锦上添花词条）
+   - `- **避坑**：...`（红色标签 — 无效或会破坏机制的避雷词缀）
+3. 每个部位保持精炼（3~4 行）。如果已把达标参考装或推荐暗金放入装备库，可在部位标题括号内注明 `参考装已加入装备库`。
 
-## Example Template
+## 示例模板
 
 ```markdown
-### 手套（推薦：高能量護盾底材｜參考裝已加入裝備庫）
-- **P0 必選**：混沌抗性 ≥ 25%、敏捷 ≥ 20（滿足輔助寶石需求）
-- **P1 核心**：最大能量護盾（+100 ES ≈ +5.8% EHP）、施法速度（+10% ≈ +6.9% DPS）
-- **P2 補强**：冰霜/閃電抗性溢出、稀有度
-- **避坑**：附加攻擊點傷（法術不吃）
+### 手套（推荐：高能量护盾底材｜参考装已加入装备库）
+- **P0 必选**：混沌抗性 ≥ 25%、敏捷 ≥ 20（满足辅助宝石需求）
+- **P1 核心**：最大能量护盾（+100 ES ≈ +5.8% EHP）、施法速度（+10% ≈ +6.9% DPS）
+- **P2 补强**：冰霜/闪电抗性溢出、稀有度
+- **避坑**：附加攻击点伤（法术不吃）
 
 ### 主手武器（核心：法杖）
-- **P0 必選**：+4 冰霜法術技能等級（每 +1 等級 ≈ +11.2% DPS）
-- **P1 核心**：法術傷害、法術暴擊率、施法速度
-- **P2 補强**：獲得額外冰霜傷害、最大魔力
-- **避坑**：物理/攻擊詞綴、低底材等級
+- **P0 必选**：+4 冰霜法术技能等级（每 +1 等级 ≈ +11.2% DPS）
+- **P1 核心**：法术伤害、法术暴击率、施法速度
+- **P2 补强**：获得额外冰霜伤害、最大魔力
+- **避坑**：物理/攻击词缀、低底材等级
 
-### 核心暗金：藍焰護腕（若採用轉冰流派）
-- **P0 必選**：只需確認「火焰傷害轉化為冰霜傷害」完整，其餘數值優先看高火焰抗性
+### 核心暗金：藍焰護腕（若采用转冰流派）
+- **P0 必选**：核心看火焰伤害转化为冰霜伤害机制，挑选高火焰抗性 Roll 即可
 ```
