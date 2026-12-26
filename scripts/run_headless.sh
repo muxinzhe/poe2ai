@@ -41,6 +41,7 @@ if [[ "${SCRIPT_PATH}" != /* ]]; then
 fi
 
 cd "${POB_SRC}"
-export LUA_PATH="../runtime/lua/?.lua;../runtime/lua/?/init.lua;./?.lua;;"
+export POE2AI_ROOT="${ROOT_DIR}"
+export LUA_PATH="${ROOT_DIR}/engine/?.lua;../runtime/lua/?.lua;../runtime/lua/?/init.lua;./?.lua;;"
 export LUA_CPATH="${RUNTIME_PREFIX}/lib/lua/5.1/?.so;;"
 exec "${RUNTIME_PREFIX}/bin/luajit" "${SCRIPT_PATH}" "$@"

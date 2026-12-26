@@ -1,4 +1,4 @@
-import type { BuildState, StoredBuildDetail } from '../../../shared/types.js';
+import type { BuildChangeEvent, BuildState, StoredBuildDetail } from '../../../shared/types.js';
 import type { BuildMutationResult, IPobClient } from '../engine/pobClient.js';
 import { HttpError } from '../httpError.js';
 import type { PoeAuthService } from '../services/poeAuth.js';
@@ -6,6 +6,7 @@ import { buildStatsPreview, type BuildStorage, type StoredBuildRecord } from '..
 import type { TranslatorService } from '../services/translator.js';
 import type { IconCatalogService } from '../services/iconCatalog.js';
 import type { ChineseItemImporter } from '../services/chineseItemImporter.js';
+import type { BuildEventBus } from '../services/eventBus.js';
 
 export class BuildSession {
   activeBuildId: string | null = null;
@@ -18,7 +19,12 @@ export class BuildSession {
     readonly translator?: TranslatorService,
     readonly iconCatalog?: IconCatalogService,
     readonly chineseItemImporter?: ChineseItemImporter,
+    readonly eventBus?: BuildEventBus,
   ) {}
+
+  notifyChange(action: BuildChangeEvent['action'], buildId?: string): void {
+    this.eventBus?.emit(action, buildId);
+  }
 
   convertImportItemText(rawText: string) {
     if (!this.chineseItemImporter) {
@@ -75,13 +81,14 @@ export class BuildSession {
     id: string,
     mutate: () => Promise<BuildMutationResult>,
   ): Promise<StoredBuildDetail> {
-    return this.withLock(async () => {
-      const { record } = await this.ensureActiveBuild(id);
+    const detail = await this.withLock(async () => {
+      await this.ensureActiveBuild(id);
       const result = await mutate();
       const updated = await this.storage.updateXml(id, result.xml, {
         className: result.state.className,
         ascendClassName: result.state.ascendClassName,
         level: result.state.level,
+        ...(typeof result.state.notes === 'string' ? { notes: result.state.notes } : {}),
         statsPreview: buildStatsPreview(result.state),
       });
       this.activeBuildId = updated.meta.id;
@@ -91,6 +98,44 @@ export class BuildSession {
         xml: updated.xml,
       };
     });
+    this.notifyChange('updated', detail.meta.id);
+    return detail;
+  }
+
+  /**
+   * Atomically replaces a build's XML (e.g. after external headless Lua sandbox simulation),
+   * validating and recalculating through the warm PoB worker, updating index metadata,
+   * and broadcasting a live SSE update to connected browsers.
+   */
+  async replaceBuildXml(id: string, xml: string, customName?: string): Promise<StoredBuildDetail> {
+    const trimmed = xml.trim();
+    if (!trimmed.startsWith('<')) {
+      throw new HttpError(400, 'xml must be a valid PoB XML string');
+    }
+    const detail = await this.withLock(async () => {
+      const existing = await this.storage.get(id);
+      if (!existing) {
+        throw new HttpError(404, `Build "${id}" not found`);
+      }
+      const nextName = customName?.trim() || existing.meta.name;
+      const loaded = await this.pobClient.loadXml({ xml: trimmed, name: nextName });
+      const updated = await this.storage.updateXml(id, loaded.xml, {
+        name: nextName,
+        className: loaded.state.className,
+        ascendClassName: loaded.state.ascendClassName,
+        level: loaded.state.level,
+        ...(typeof loaded.state.notes === 'string' ? { notes: loaded.state.notes } : {}),
+        statsPreview: buildStatsPreview(loaded.state),
+      });
+      this.activeBuildId = updated.meta.id;
+      return {
+        meta: updated.meta,
+        state: this.enrichState(loaded.state),
+        xml: updated.xml,
+      };
+    });
+    this.notifyChange('updated', detail.meta.id);
+    return detail;
   }
 
   /**
@@ -161,11 +206,13 @@ export class BuildSession {
           );
 
       this.activeBuildId = saved.meta.id;
-      return {
+      const detail = {
         meta: saved.meta,
         state: this.enrichState(imported.state),
         xml: saved.xml,
       };
+      this.notifyChange(existing ? 'updated' : 'created', saved.meta.id);
+      return detail;
     });
   }
 }

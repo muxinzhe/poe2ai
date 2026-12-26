@@ -71,6 +71,7 @@ export function createBuildsRouter(
         return { meta: saved.meta, state: session.enrichState(loaded.state), xml: saved.xml };
       });
 
+      session.notifyChange('created', detail.meta.id);
       res.status(201).json(detail);
     }),
   );
@@ -95,6 +96,7 @@ export function createBuildsRouter(
             className: loaded.state.className,
             ascendClassName: loaded.state.ascendClassName,
             level: loaded.state.level,
+            ...(typeof loaded.state.notes === 'string' ? { notes: loaded.state.notes } : {}),
             source: {
               type: isRawXml ? 'xml' : 'code',
               importedAt: new Date().toISOString(),
@@ -107,6 +109,7 @@ export function createBuildsRouter(
         return { meta: saved.meta, state: session.enrichState(loaded.state), xml: saved.xml };
       });
 
+      session.notifyChange('created', detail.meta.id);
       res.status(201).json(detail);
     }),
   );
@@ -149,6 +152,7 @@ export function createBuildsRouter(
         };
       });
 
+      session.notifyChange('created', result.meta.id);
       res.status(201).json(result);
     }),
   );
@@ -197,6 +201,7 @@ export function createBuildsRouter(
         return { meta: saved.meta, state: session.enrichState(created.state), xml: saved.xml };
       });
 
+      session.notifyChange('created', detail.meta.id);
       res.status(201).json(detail);
     }),
   );
@@ -226,7 +231,47 @@ export function createBuildsRouter(
         patch.tags = body.tags.filter((item): item is string => typeof item === 'string');
       }
       const meta = await session.storage.updateMeta(id, patch);
+      session.notifyChange('updated', id);
       res.json(meta);
+    }),
+  );
+
+  router.put(
+    '/:id/xml',
+    asyncHandler(async (req, res) => {
+      const id = singleParam(req.params.id);
+      let xml = '';
+      let customName: string | undefined;
+      if (typeof req.body === 'string') {
+        xml = req.body;
+      } else {
+        const body = (req.body ?? {}) as { xml?: unknown; name?: unknown };
+        if (typeof body.xml === 'string') xml = body.xml;
+        if (typeof body.name === 'string' && body.name.trim()) customName = body.name.trim();
+      }
+      if (!xml.trim()) {
+        throw new HttpError(400, 'xml is required');
+      }
+      const detail = await session.replaceBuildXml(id, xml, customName);
+      res.json(detail);
+    }),
+  );
+
+  router.put(
+    '/:id/notes',
+    asyncHandler(async (req, res) => {
+      const id = singleParam(req.params.id);
+      const body = (req.body ?? {}) as { notes?: unknown };
+      if (typeof body.notes !== 'string') {
+        throw new HttpError(400, 'notes must be a string');
+      }
+      if (!session.pobClient.setNotes) {
+        throw new HttpError(501, 'Notes editing is not supported by the active engine');
+      }
+      const detail = await session.mutateBuild(id, () =>
+        session.pobClient.setNotes!({ notes: body.notes as string }),
+      );
+      res.json(detail);
     }),
   );
 
@@ -244,6 +289,7 @@ export function createBuildsRouter(
       if (!deleted) {
         throw new HttpError(404, `Build "${id}" not found`);
       }
+      session.notifyChange('deleted', id);
       res.json({ ok: true });
     }),
   );
@@ -258,6 +304,7 @@ export function createBuildsRouter(
         session.activeBuildId = copy.meta.id;
         return { meta: copy.meta, state: session.enrichState(loaded.state), xml: copy.xml };
       });
+      session.notifyChange('created', detail.meta.id);
       res.status(201).json(detail);
     }),
   );
@@ -551,6 +598,7 @@ export function createBuildsRouter(
         };
       });
 
+      session.notifyChange('updated', id);
       res.json(response);
     }),
   );

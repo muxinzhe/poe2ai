@@ -142,6 +142,11 @@ class MockPobClient implements IPobClient {
     this.currentXml = `<Build name="${this.currentState.buildName}" level="${params.level}"/>`;
     return { state: this.currentState, xml: this.currentXml };
   }
+  async setNotes(params: { notes: string }) {
+    this.currentState = makeState({ ...this.currentState, notes: params.notes });
+    this.currentXml = `<PathOfBuilding2><Build level="${this.currentState.level}"/><Notes>${params.notes}</Notes></PathOfBuilding2>`;
+    return { state: this.currentState, xml: this.currentXml };
+  }
   async setMainSkill(params: { index: number }) {
     this.currentState = makeState({ ...this.currentState, mainSocketGroup: params.index });
     return { state: this.currentState, xml: this.currentXml };
@@ -480,5 +485,48 @@ describe('Express API routes', () => {
     );
     assert.equal(refreshedChar.status, 200);
     assert.equal(refreshedChar.data.meta.id, importedChar.data.meta.id);
+
+    // Notes update + raw XML write-back + SSE event broadcast
+    const sseController = new AbortController();
+    const sseRes = await fetch(`${baseUrl}/api/events`, { signal: sseController.signal });
+    assert.equal(sseRes.status, 200);
+    const reader = sseRes.body!.getReader();
+    const decoder = new TextDecoder();
+    let sseBuffer = '';
+    const readUntil = async (needle: string) => {
+      const deadline = Date.now() + 2000;
+      while (!sseBuffer.includes(needle) && Date.now() < deadline) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        sseBuffer += decoder.decode(chunk.value, { stream: true });
+      }
+      return sseBuffer;
+    };
+
+    await readUntil('"type":"connected"');
+
+    const notesRes = await api<{ state: { notes?: string }; meta: { notes?: string } }>(
+      'PUT',
+      `/api/builds/${b1.data.meta.id}/notes`,
+      { notes: '### 手套\n- **P0 必选**：混沌抗性 ≥ 25%' },
+    );
+    assert.equal(notesRes.status, 200);
+    assert.equal(notesRes.data.state.notes, '### 手套\n- **P0 必选**：混沌抗性 ≥ 25%');
+
+    const rawXmlPut = await fetch(`${baseUrl}/api/builds/${b1.data.meta.id}/xml`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/xml' },
+      body: '<PathOfBuilding2><Build level="92"/></PathOfBuilding2>',
+    });
+    assert.equal(rawXmlPut.status, 200);
+    const rawXmlData = (await rawXmlPut.json()) as { meta: { id: string; level: number }; xml: string };
+    assert.equal(rawXmlData.meta.id, b1.data.meta.id);
+    assert.equal(rawXmlData.meta.level, 92);
+    assert.match(rawXmlData.xml, /level="92"/);
+
+    const sseText = await readUntil(`"buildId":"${b1.data.meta.id}"`);
+    assert.match(sseText, /"type":"build_changed"/);
+    assert.match(sseText, /"action":"updated"/);
+    sseController.abort();
   });
 });

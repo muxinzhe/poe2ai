@@ -179,7 +179,16 @@ export interface BuildState {
   skillGroups: SkillGroupInfo[];
   equippedItems: Record<string, ItemInfo>; // slotName -> ItemInfo
   itemPool: ItemInfo[];
+  /** Native Path of Building <Notes> text stored inside the build XML. */
+  notes?: string;
   xml?: string;
+}
+
+export interface BuildChangeEvent {
+  type: 'build_changed';
+  action: 'created' | 'updated' | 'deleted';
+  buildId?: string;
+  timestamp: string;
 }
 
 export interface BuildSourceMeta {
@@ -369,6 +378,7 @@ export interface EquipmentViewProps {
   equippedItems: Record<string, ItemInfo>;
   itemPool: ItemInfo[];
   stats: BuildStatsSummary;
+  notes?: string;
   busy?: boolean;
   lastImportResult?: ImportItemResult | null;
   onImportItem: (rawText: string, slotName?: string, equip?: boolean) => Promise<ImportItemResult | null>;
@@ -376,5 +386,6 @@ export interface EquipmentViewProps {
   onCompareItem?: (itemId: number, slotName?: string) => Promise<CompareItemResult>;
   onEquipItem: (itemId: number, slotName?: string) => Promise<void> | void;
   onRemoveItem: (itemId: number) => Promise<void> | void;
+  onSaveNotes?: (notes: string) => Promise<void> | void;
   onLookupPoe2Db: (kind: 'item', name: string) => Promise<Poe2DbEnrichment | null>;
 }

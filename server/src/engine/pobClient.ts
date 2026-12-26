@@ -63,6 +63,7 @@ export interface IPobClient {
   }): Promise<ExportBuildFileResult>;
   getState(params?: { includeXml?: boolean }): Promise<BuildState>;
   setLevel(params: { level: number }): Promise<BuildMutationResult>;
+  setNotes?(params: { notes: string }): Promise<BuildMutationResult>;
   setMainSkill(params: { index: number }): Promise<BuildMutationResult>;
   togglePassive(params: { nodeId: number; allocMode?: number }): Promise<BuildMutationResult>;
   importItem(params: {
@@ -505,6 +506,10 @@ export class PobClient implements IPobClient {
 
   setLevel(params: { level: number }): Promise<BuildMutationResult> {
     return this.call('set_level', params);
+  }
+
+  setNotes(params: { notes: string }): Promise<BuildMutationResult> {
+    return this.call('set_notes', params);
   }
 
   setMainSkill(params: { index: number }): Promise<BuildMutationResult> {

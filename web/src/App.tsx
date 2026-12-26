@@ -132,8 +132,18 @@ export default function App() {
     }
   }, [activeBuild?.meta.id, activeBuild?.state.level]);
 
+  const activeBuildIdRef = useRef<string | null>(null);
+  const lastLocalApplyAtRef = useRef(0);
+
+  useEffect(() => {
+    activeBuildIdRef.current = activeBuild?.meta.id ?? null;
+  }, [activeBuild?.meta.id]);
+
   // Helper to merge updated build detail into both activeBuild and sidebar list
-  const applyBuildDetail = useCallback((detail: StoredBuildDetail) => {
+  const applyBuildDetail = useCallback((detail: StoredBuildDetail, isRemoteSync = false) => {
+    if (!isRemoteSync) {
+      lastLocalApplyAtRef.current = Date.now();
+    }
     setActiveBuild(detail);
     setBuilds((prev) => {
       const idx = prev.findIndex((b) => b.id === detail.meta.id);
@@ -234,6 +244,74 @@ export default function App() {
       void ensureTreeLoaded();
     }
   }, [activeTab, activeBuild, ensureTreeLoaded]);
+
+  // Subscribe to backend SSE events so external updates (e.g. AI edits via API) refresh the UI live
+  useEffect(() => {
+    if (typeof EventSource === 'undefined') return;
+    const source = new EventSource('/api/events');
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let pendingBuildId: string | undefined;
+    let pendingAction: string | undefined;
+
+    const flushSync = async () => {
+      timer = null;
+      if (Date.now() - lastLocalApplyAtRef.current < 450) {
+        return;
+      }
+      const action = pendingAction;
+      const changedId = pendingBuildId;
+      pendingAction = undefined;
+      pendingBuildId = undefined;
+
+      try {
+        const res = await api.builds.list();
+        const list = res.builds || [];
+        setBuilds(list);
+
+        const currentId = activeBuildIdRef.current;
+        if (action === 'deleted' && changedId && currentId === changedId) {
+          if (list.length > 0) {
+            const nextDetail = await api.builds.get(list[0].id);
+            applyBuildDetail(nextDetail, true);
+          } else {
+            setActiveBuild(null);
+          }
+        } else if (currentId && (!changedId || changedId === currentId)) {
+          const detail = await api.builds.get(currentId);
+          applyBuildDetail(detail, true);
+        } else if (!currentId && list.length > 0) {
+          const detail = await api.builds.get(list[0].id);
+          applyBuildDetail(detail, true);
+        }
+      } catch {
+        // Ignore transient sync errors; next event or manual action will resync
+      }
+    };
+
+    source.onmessage = (event) => {
+      try {
+        const payload = JSON.parse(event.data) as {
+          type?: string;
+          action?: string;
+          buildId?: string;
+        };
+        if (payload.type !== 'build_changed') return;
+        pendingAction = payload.action;
+        pendingBuildId = payload.buildId;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+          void flushSync();
+        }, 120);
+      } catch {
+        // Ignore malformed SSE payload
+      }
+    };
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      source.close();
+    };
+  }, [applyBuildDetail]);
 
   // Escape closes new build modal
   useEffect(() => {
@@ -528,6 +606,23 @@ export default function App() {
         showToast('success', '已移除装备');
       } catch (err) {
         showToast('error', err instanceof Error ? err.message : '移除装备失败');
+      } finally {
+        setBusy(false);
+      }
+    },
+    [activeBuild, applyBuildDetail, showToast]
+  );
+
+  const handleSaveNotes = useCallback(
+    async (notes: string) => {
+      if (!activeBuild) return;
+      setBusy(true);
+      try {
+        const detail = await api.builds.setNotes(activeBuild.meta.id, notes);
+        applyBuildDetail(detail);
+        showToast('success', '已保存词条优先级与备注');
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : '保存备注失败');
       } finally {
         setBusy(false);
       }
@@ -905,12 +1000,14 @@ export default function App() {
                   equippedItems={activeBuild.state.equippedItems}
                   itemPool={activeBuild.state.itemPool}
                   stats={activeBuild.state.stats}
+                  notes={activeBuild.state.notes ?? activeBuild.meta.notes ?? ''}
                   busy={busy}
                   onImportItem={handleImportItem}
                   onPreviewImportItem={api.previewItemImport}
                   onCompareItem={handleCompareItem}
                   onEquipItem={handleEquipItem}
                   onRemoveItem={handleRemoveItem}
+                  onSaveNotes={handleSaveNotes}
                   onLookupPoe2Db={handleLookupPoe2Db}
                 />
               </div>

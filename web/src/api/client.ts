@@ -318,6 +318,13 @@ export const api = {
       });
     },
 
+    setNotes(id: string, notes: string): Promise<StoredBuildDetail> {
+      return request<StoredBuildDetail>(`/builds/${encodeURIComponent(id)}/notes`, {
+        method: 'PUT',
+        body: JSON.stringify({ notes }),
+      });
+    },
+
     setMainSkill(id: string, index: number): Promise<StoredBuildDetail> {
       return request<StoredBuildDetail>(`/builds/${encodeURIComponent(id)}/main-skill`, {
         method: 'POST',

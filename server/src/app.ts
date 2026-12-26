@@ -14,6 +14,7 @@ import type { BuildStorage } from './services/storage.js';
 import type { TranslatorService } from './services/translator.js';
 import type { IconCatalogService } from './services/iconCatalog.js';
 import type { ChineseItemImporter } from './services/chineseItemImporter.js';
+import { BuildEventBus } from './services/eventBus.js';
 
 export interface AppDependencies {
   pobClient: IPobClient;
@@ -34,7 +35,9 @@ export function createApp(deps: AppDependencies): Express {
 
   app.use(cors());
   app.use(express.json({ limit: '10mb' }));
+  app.use(express.text({ type: ['text/xml', 'application/xml', 'text/plain'], limit: '10mb' }));
 
+  const eventBus = new BuildEventBus();
   const session = new BuildSession(
     deps.pobClient,
     deps.storage,
@@ -42,7 +45,29 @@ export function createApp(deps: AppDependencies): Express {
     deps.translator,
     deps.iconCatalog,
     deps.chineseItemImporter,
+    eventBus,
   );
+
+  app.get('/api/events', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+    res.write(`data: ${JSON.stringify({ type: 'connected', timestamp: new Date().toISOString() })}\n\n`);
+
+    const unsubscribe = eventBus.subscribe((event) => {
+      res.write(`data: ${JSON.stringify(event)}\n\n`);
+    });
+    const keepalive = setInterval(() => {
+      res.write(': keepalive\n\n');
+    }, 25_000);
+    keepalive.unref?.();
+
+    req.on('close', () => {
+      clearInterval(keepalive);
+      unsubscribe();
+    });
+  });
 
   if (deps.treeAssetsDir) {
     app.use(

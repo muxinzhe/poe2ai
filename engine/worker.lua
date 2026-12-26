@@ -577,6 +577,10 @@ local function extractState(includeXml)
 	local equippedItems, itemPool = extractEquipment()
 	local allocatedNodeIds, allocatedNodeModes = extractAllocatedNodes()
 	local spec = build and build.spec
+	local notes = ""
+	if build and build.notesTab and build.notesTab.controls and build.notesTab.controls.edit then
+		notes = tostring(build.notesTab.controls.edit.buf or "")
+	end
 	local state = {
 		buildName = stripColorCodes((build and build.buildName) or ""),
 		className = stripColorCodes((spec and spec.curClassName) or ""),
@@ -593,6 +597,7 @@ local function extractState(includeXml)
 		skillGroups = extractSkillGroups(),
 		equippedItems = equippedItems,
 		itemPool = itemPool,
+		notes = notes,
 	}
 	if includeXml then
 		state.xml = exportXml()
@@ -1152,6 +1157,20 @@ handlers.set_level = function(params)
 	end
 	setCharacterLevel(params.level)
 	recalc()
+	return {
+		state = extractState(false),
+		xml = exportXml(),
+	}
+end
+
+handlers.set_notes = function(params)
+	params = params or {}
+	local text = tostring(params.notes or "")
+	assert(build and build.notesTab and build.notesTab.controls and build.notesTab.controls.edit, "NotesTab is not available")
+	build.notesTab.controls.edit:SetText(text)
+	build.notesTab.lastContent = text
+	build.notesTab.modFlag = true
+	build.modFlag = true
 	return {
 		state = extractState(false),
 		xml = exportXml(),

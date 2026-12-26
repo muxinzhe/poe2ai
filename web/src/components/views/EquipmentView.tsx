@@ -7,8 +7,11 @@ import {
   ClipboardPaste,
   Copy,
   ExternalLink,
+  FileText,
   Loader2,
   Package,
+  Pencil,
+  Save,
   Scale,
   Search,
   Shield,
@@ -447,15 +450,214 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
+function stripPobNotesColorCodes(text: string): string {
+  return text.replace(/\^x[0-9a-fA-F]{6}/g, '').replace(/\^[0-9]/g, '');
+}
+
+function renderInlineBold(text: string): React.ReactNode {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-zinc-100">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+function renderPriorityBullet(rawLine: string, key: number): React.ReactNode {
+  const content = rawLine.replace(/^[-*•]\s+/, '').trim();
+  const tierMatch = content.match(/^(?:\*\*)?(P0[^：:\*]*|P1[^：:\*]*|P2[^：:\*]*|避坑[^：:\*]*)(?:\*\*)?[：:]\s*(.*)$/);
+  if (tierMatch) {
+    const label = tierMatch[1].trim();
+    const body = tierMatch[2].trim();
+    let badgeClass = 'border-zinc-600/60 bg-zinc-800/80 text-zinc-300';
+    if (label.startsWith('P0')) {
+      badgeClass = 'border-amber-500/50 bg-amber-500/15 text-amber-300';
+    } else if (label.startsWith('P1')) {
+      badgeClass = 'border-sky-500/45 bg-sky-500/15 text-sky-300';
+    } else if (label.startsWith('避坑')) {
+      badgeClass = 'border-rose-500/45 bg-rose-500/15 text-rose-300';
+    }
+    return (
+      <div key={key} className="flex items-start gap-2 text-xs leading-relaxed text-zinc-300">
+        <span className={`mt-0.5 shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${badgeClass}`}>
+          {label}
+        </span>
+        <span className="min-w-0 flex-1">{renderInlineBold(body)}</span>
+      </div>
+    );
+  }
+  return (
+    <div key={key} className="flex items-start gap-2 text-xs leading-relaxed text-zinc-300">
+      <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-poe-gold/70" />
+      <span className="min-w-0 flex-1">{renderInlineBold(content)}</span>
+    </div>
+  );
+}
+
+const GearPriorityNotesSection: React.FC<{
+  notes: string;
+  busy?: boolean;
+  onSaveNotes?: (notes: string) => Promise<void> | void;
+}> = ({ notes, busy, onSaveNotes }) => {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(notes);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!editing) {
+      setDraft(notes);
+    }
+  }, [notes, editing]);
+
+  const cleaned = useMemo(() => stripPobNotesColorCodes(notes).trim(), [notes]);
+
+  const blocks = useMemo(() => {
+    if (!cleaned) return [];
+    const lines = cleaned.replace(/\r\n/g, '\n').split('\n');
+    const sections: Array<{ heading?: string; level?: number; lines: string[] }> = [];
+    let current: { heading?: string; level?: number; lines: string[] } = { lines: [] };
+
+    for (const raw of lines) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      const headingMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
+      if (headingMatch) {
+        if (current.heading || current.lines.length > 0) {
+          sections.push(current);
+        }
+        current = {
+          level: headingMatch[1].length,
+          heading: headingMatch[2].trim(),
+          lines: [],
+        };
+      } else {
+        current.lines.push(trimmed);
+      }
+    }
+    if (current.heading || current.lines.length > 0) {
+      sections.push(current);
+    }
+    return sections;
+  }, [cleaned]);
+
+  const handleSave = async () => {
+    if (!onSaveNotes) return;
+    setSaving(true);
+    try {
+      await onSaveNotes(draft);
+      setEditing(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const hasSubCards = blocks.length > 1 && blocks.some((b) => b.heading);
+
+  return (
+    <section className="rounded-xl border border-poe-border bg-poe-panel/75 p-4">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <FileText className="h-4 w-4 text-poe-gold" />
+          <h3 className="text-sm font-semibold text-zinc-100">词条优先级与备注</h3>
+          {!cleaned && !editing && (
+            <span className="text-[11px] text-zinc-500">暂无内容</span>
+          )}
+        </div>
+        {onSaveNotes && !editing && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setDraft(notes);
+              setEditing(true);
+            }}
+            className="inline-flex items-center gap-1 rounded-md border border-poe-border bg-poe-surface/70 px-2.5 py-1 text-[11px] text-zinc-300 transition hover:border-poe-goldDim hover:text-poe-gold disabled:opacity-45"
+          >
+            <Pencil className="h-3 w-3" />
+            编辑
+          </button>
+        )}
+      </div>
+
+      {editing ? (
+        <div className="mt-3 space-y-2.5">
+          <textarea
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            rows={10}
+            placeholder={'### 手套（推荐底材）\n- **P0 必选**：混沌抗性 ≥ 25%\n- **P1 核心**：最大能量护盾、施法速度\n- **P2 补强**：法术暴击率\n- **避坑**：附加攻击点伤'}
+            className="w-full rounded-lg border border-poe-border bg-[#0b0d12] px-3 py-2.5 font-mono text-xs leading-relaxed text-zinc-100 placeholder-zinc-600 focus:border-poe-goldDim focus:outline-none"
+          />
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => {
+                setDraft(notes);
+                setEditing(false);
+              }}
+              className="rounded-md border border-poe-border px-3 py-1 text-xs text-zinc-400 hover:bg-white/5 hover:text-zinc-200"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={saving || busy}
+              onClick={() => void handleSave()}
+              className="inline-flex items-center gap-1.5 rounded-md border border-poe-gold bg-poe-gold/20 px-3 py-1 text-xs font-semibold text-poe-gold hover:bg-poe-gold/30 disabled:opacity-45"
+            >
+              {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+              保存
+            </button>
+          </div>
+        </div>
+      ) : cleaned ? (
+        <div className={`mt-3 ${hasSubCards ? 'grid grid-cols-1 gap-3 md:grid-cols-2' : 'space-y-2.5'}`}>
+          {blocks.map((block, bIdx) => (
+            <div
+              key={bIdx}
+              className="rounded-lg border border-poe-border/75 bg-[#0d1017]/80 px-3.5 py-2.5 space-y-1.5"
+            >
+              {block.heading && (
+                <div className="border-b border-poe-border/60 pb-1.5 text-xs font-semibold text-poe-gold">
+                  {renderInlineBold(block.heading)}
+                </div>
+              )}
+              <div className="space-y-1.5">
+                {block.lines.map((line, lIdx) =>
+                  /^[-*•]\s+/.test(line) ? (
+                    renderPriorityBullet(line, lIdx)
+                  ) : (
+                    <p key={lIdx} className="text-xs leading-relaxed text-zinc-300">
+                      {renderInlineBold(line)}
+                    </p>
+                  ),
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </section>
+  );
+};
+
 export const EquipmentView: React.FC<EquipmentViewProps> = ({
   equippedItems,
   itemPool,
+  notes = '',
   busy = false,
   onImportItem,
   onPreviewImportItem,
   onCompareItem,
   onEquipItem,
   onRemoveItem,
+  onSaveNotes,
   onLookupPoe2Db,
 }) => {
   // Import modal state
@@ -1291,6 +1493,8 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
           </div>
         )}
       </section>
+
+      <GearPriorityNotesSection notes={notes} busy={busy} onSaveNotes={onSaveNotes} />
 
       {/* Single Floating PoE2 Item Popover (Hover preview + Click pin) */}
       {preview &&
