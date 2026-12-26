@@ -19,9 +19,9 @@ curl -sS -X PUT -H "Content-Type: application/xml" \
   --data-binary @/tmp/final-build.xml \
   "http://localhost:3001/api/builds/${BUILD_ID}/xml"
 
-# 仅更新装备页底部的词条优先级与备注（原生 <Notes>）
+# 仅更新装备页底部的词条优先级与备注（原生 <Notes>，UI 内容用繁体中文）
 curl -sS -X PUT -H "Content-Type: application/json" \
-  -d '{"notes":"### 手套\n- **P0 必选**：混沌抗性 ≥ 25%"}' \
+  -d '{"notes":"### 手套\n- **P0 必選**：混沌抗性 ≥ 25%"}' \
   "http://localhost:3001/api/builds/${BUILD_ID}/notes"
 ```
 
