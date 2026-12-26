@@ -1630,6 +1630,382 @@ handlers.remove_gem = function(params)
 	return { state = extractState(false), xml = exportXml() }
 end
 
+local function resolveGemData(nameOrId)
+	local q = tostring(nameOrId or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if q == "" then
+		error("gemName is required")
+	end
+	local qLower = q:lower()
+	if data.gems and data.gems[q] then
+		local g = data.gems[q]
+		return { gemId = g.id, skillId = g.grantedEffectId, nameSpec = g.nameSpec or g.name, maxLevel = safeNum(g.naturalMaxLevel or 20) }
+	end
+	if data.skills and data.skills[q] then
+		local s = data.skills[q]
+		return { gemId = data.gemForSkill and data.gemForSkill[s], skillId = s.id, nameSpec = s.name, maxLevel = 20 }
+	end
+	for _, g in pairs((data and data.gems) or {}) do
+		if (g.name and g.name:lower() == qLower)
+			or (g.nameSpec and g.nameSpec:lower() == qLower)
+			or (g.grantedEffectId and g.grantedEffectId:lower() == qLower)
+			or (g.id and g.id:lower() == qLower) then
+			return { gemId = g.id, skillId = g.grantedEffectId, nameSpec = g.nameSpec or g.name, maxLevel = safeNum(g.naturalMaxLevel or 20) }
+		end
+	end
+	for _, s in pairs((data and data.skills) or {}) do
+		if s.name and s.name:lower() == qLower then
+			return { gemId = data.gemForSkill and data.gemForSkill[s], skillId = s.id, nameSpec = s.name, maxLevel = 20 }
+		end
+	end
+	error("Unknown gem: " .. tostring(nameOrId))
+end
+
+handlers.upsert_gem = function(params)
+	params = params or {}
+	local groupIndex = tonumber(params.groupIndex)
+	local list = build and build.skillsTab and build.skillsTab.socketGroupList or {}
+	local group = groupIndex and list[math.floor(groupIndex)]
+	if not group then
+		error("Invalid socket group index: " .. tostring(params.groupIndex))
+	end
+	local gemIndex = params.gemIndex ~= nil and math.floor(tonumber(params.gemIndex) or 0) or nil
+	if gemIndex ~= nil then
+		if gemIndex < 1 or gemIndex > #group.gemList then
+			error("Invalid gem index: " .. tostring(params.gemIndex))
+		end
+		if gemIndex == 1 and (group.source or group.sourceItem or group.sourceNode) then
+			error("This skill is granted by equipment or a passive and cannot be replaced")
+		end
+	end
+
+	local resolved = resolveGemData(params.gemName)
+	local existing = gemIndex and group.gemList[gemIndex] or nil
+	local defaultLevel = (existing and safeNum(existing.level) > 0) and safeNum(existing.level) or (resolved.maxLevel > 0 and resolved.maxLevel or 20)
+	local level = params.level ~= nil and math.max(1, math.floor(tonumber(params.level) or defaultLevel)) or defaultLevel
+	local quality = params.quality ~= nil and math.max(0, math.floor(tonumber(params.quality) or 0)) or (existing and safeNum(existing.quality) or 0)
+
+	local _, preferred, preferredEffect = calculationOutput()
+	local snapshot, name = exportXml(), build.buildName
+	local ok, err = pcall(function()
+		local newGem = {
+			nameSpec = resolved.nameSpec,
+			gemId = resolved.gemId,
+			skillId = resolved.skillId,
+			level = level,
+			quality = quality,
+			enabled = existing and (existing.enabled ~= false) or true,
+			enableGlobal1 = true,
+			enableGlobal2 = false,
+			count = existing and safeNum(existing.count) > 0 and safeNum(existing.count) or 1,
+			statSet = { index = 1 },
+			statSetCalcs = { index = 1 },
+		}
+		if gemIndex then
+			group.gemList[gemIndex] = newGem
+		else
+			group.gemList[#group.gemList + 1] = newGem
+		end
+		build.skillsTab:ProcessSocketGroup(group)
+		recalc()
+		if preferred and (not existing or preferred ~= existing) then
+			-- Keep existing calculation output gem intact if it wasn't replaced
+			for _, entry in ipairs(build.skillsTab.socketGroupList) do
+				for _, candidate in ipairs(entry.gemList) do
+					if candidate == preferred then
+						pcall(selectOutputGem, entry, candidate, preferredEffect)
+						return
+					end
+				end
+			end
+		end
+	end)
+	if not ok then loadBuildFromXML(snapshot, name); recalc(); error(err) end
+	return { state = extractState(false), xml = exportXml() }
+end
+
+local supportStatCache = {}
+
+local function getSupportStatLines(gemId, gemData, grantedEffect)
+	local cached = supportStatCache[gemId]
+	if cached then
+		return cached.statText, cached.statTextCn
+	end
+	local statText = {}
+	local statTextCn = {}
+	local hasCn = false
+	if grantedEffect and build and build.data and build.data.describeStats and calcLib and calcLib.buildSkillInstanceStats then
+		local fakeInst = {
+			level = math.max(1, safeNum(gemData.naturalMaxLevel or 1)),
+			quality = 0,
+			gemData = gemData,
+			grantedEffect = grantedEffect,
+		}
+		for _, statSet in ipairs(grantedEffect.statSets or {}) do
+			local okStats, stats = pcall(calcLib.buildSkillInstanceStats, fakeInst, grantedEffect, statSet)
+			if okStats and type(stats) == "table" then
+				local displayLines
+				if locale.available then
+					displayLines = locale.describe(stats, statSet.statDescriptionScope)
+				end
+				local okDesc, descriptions = pcall(build.data.describeStats, copyTable(stats), statSet.statDescriptionScope)
+				if okDesc and type(descriptions) == "table" then
+					for _, line in ipairs(descriptions) do
+						if type(line) == "string" then
+							local cleaned = stripColorCodes(line)
+							if cleaned ~= "" then
+								statText[#statText + 1] = cleaned
+							end
+						end
+					end
+				end
+				if type(displayLines) == "table" and #displayLines > 0 then
+					for _, line in ipairs(displayLines) do
+						if type(line) == "string" then
+							local cleaned = stripColorCodes(line)
+							if cleaned ~= "" then
+								statTextCn[#statTextCn + 1] = cleaned
+								hasCn = true
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	local result = {
+		statText = statText,
+		statTextCn = hasCn and statTextCn or nil,
+	}
+	supportStatCache[gemId] = result
+	return result.statText, result.statTextCn
+end
+
+local function extractOutputDPS(out)
+	if type(out) ~= "table" then return 0 end
+	local combined = safeNum(out.CombinedDPS)
+	if combined > 0 then return combined end
+	local total = safeNum(out.TotalDPS)
+	if total > 0 then return total end
+	if type(out.Minion) == "table" then
+		local minionCombined = safeNum(out.Minion.CombinedDPS)
+		if minionCombined > 0 then return minionCombined end
+		local minionTotal = safeNum(out.Minion.TotalDPS)
+		if minionTotal > 0 then return minionTotal end
+	end
+	return 0
+end
+
+handlers.get_support_options = function(params)
+	params = params or {}
+	local groupIndex = tonumber(params.groupIndex)
+	local list = build and build.skillsTab and build.skillsTab.socketGroupList or {}
+	local group = groupIndex and list[math.floor(groupIndex)]
+	if not group then
+		error("Invalid socket group index: " .. tostring(params.groupIndex))
+	end
+	groupIndex = math.floor(groupIndex)
+
+	local gemIndex = params.gemIndex ~= nil and math.floor(tonumber(params.gemIndex) or 0) or nil
+	if gemIndex ~= nil and (gemIndex < 1 or gemIndex > #group.gemList) then
+		error("Invalid gem index: " .. tostring(params.gemIndex))
+	end
+
+	-- Track current gem, other supports in this group, and supports used in other groups
+	local currentGem = gemIndex and group.gemList[gemIndex] or nil
+	local currentGemId = currentGem and currentGem.gemId or nil
+	local currentSkillId = currentGem and currentGem.skillId or nil
+	local currentNameLower = currentGem and tostring(currentGem.nameSpec or ""):lower() or nil
+
+	local inGroupById, inGroupByName = {}, {}
+	local usedElsewhereById, usedElsewhereByName = {}, {}
+	for gi, g in ipairs(list) do
+		for ji, inst in ipairs(g.gemList or {}) do
+			if isSupportGem(inst) then
+				local gid = inst.gemId
+				local gname = tostring(inst.nameSpec or (inst.gemData and inst.gemData.name) or ""):lower()
+				if gi == groupIndex then
+					if ji ~= gemIndex then
+						if gid then inGroupById[gid] = true end
+						if gname ~= "" then inGroupByName[gname] = true end
+					end
+				else
+					if gid then usedElsewhereById[gid] = true end
+					if gname ~= "" then usedElsewhereByName[gname] = true end
+				end
+			end
+		end
+	end
+
+	-- Temporarily point mainSocketGroup to this group if needed so GetMiscCalculator measures THIS skill group
+	local origMainGroup = build.mainSocketGroup
+	local origEnabled = group.enabled
+	local switchedGroup = (origMainGroup ~= groupIndex) or (origEnabled == false)
+	if switchedGroup then
+		build.mainSocketGroup = groupIndex
+		group.enabled = true
+		if build.controls and build.controls.mainSocketGroup then
+			build.controls.mainSocketGroup.selIndex = groupIndex
+		end
+		build.skillsTab:ProcessSocketGroup(group)
+		recalc()
+	end
+
+	local options = {}
+	local okRun, runErr = pcall(function()
+		local activeSkills = group.displaySkillList or {}
+		local canSupportMap = {}
+		if #activeSkills > 0 then
+			for gemId, gemData in pairs((data and data.gems) or {}) do
+				local ge = gemData and gemData.grantedEffect
+				if ge and ge.support and not ge.hidden then
+					for _, activeSkill in ipairs(activeSkills) do
+						local okCan, canSup = pcall(calcLib.canGrantedEffectSupportActiveSkill, ge, activeSkill)
+						if okCan and canSup then
+							canSupportMap[gemId] = true
+							break
+						end
+					end
+				end
+			end
+		end
+
+		local calcFunc, calcBase = build.calcsTab:GetMiscCalculator(build)
+		local baseDPS = extractOutputDPS(calcBase)
+		local fastCalcOptions = {
+			nodeAlloc = true,
+			requirementsItems = true,
+			requirementsGems = true,
+			skipEHP = true,
+		}
+
+		local slotIdx = gemIndex or (#group.gemList + 1)
+		local savedSlotGem = group.gemList[slotIdx]
+		local savedSlotCopy = savedSlotGem and copyTable(savedSlotGem, true) or nil
+
+		for gemId, gemData in pairs((data and data.gems) or {}) do
+			local ge = gemData and gemData.grantedEffect
+			if ge and ge.support and not ge.hidden and type(gemData.name) == "string" and gemData.name ~= "" then
+				local canSupport = canSupportMap[gemId] == true
+				local name = gemData.name
+				local nameLower = name:lower()
+				local isCurrent = (currentGemId ~= nil and gemData.id == currentGemId)
+					or (currentSkillId ~= nil and gemData.grantedEffectId == currentSkillId)
+					or (currentNameLower ~= nil and nameLower == currentNameLower)
+
+				local dpsDelta = 0
+				local dpsDeltaPct = 0
+
+				if canSupport and not isCurrent and calcFunc then
+					local okCalc, out = pcall(function()
+						if savedSlotGem then
+							savedSlotGem.gemData = gemData
+							savedSlotGem.gemId = gemData.id
+							savedSlotGem.skillId = gemData.grantedEffectId
+							savedSlotGem.nameSpec = gemData.nameSpec or gemData.name
+							savedSlotGem.level = build.skillsTab:ProcessGemLevel(gemData)
+							savedSlotGem.displayEffect = nil
+						else
+							group.gemList[slotIdx] = {
+								level = build.skillsTab:ProcessGemLevel(gemData),
+								quality = 0,
+								count = 1,
+								enabled = true,
+								enableGlobal1 = true,
+								enableGlobal2 = false,
+								gemId = gemData.id,
+								gemData = gemData,
+								nameSpec = gemData.nameSpec or gemData.name,
+								skillId = gemData.grantedEffectId,
+								statSet = { index = 1 },
+								statSetCalcs = { index = 1 },
+							}
+						end
+						return calcFunc(nil, false, fastCalcOptions)
+					end)
+					if savedSlotCopy and savedSlotGem then
+						savedSlotGem.gemData = savedSlotCopy.gemData
+						savedSlotGem.gemId = savedSlotCopy.gemId
+						savedSlotGem.skillId = savedSlotCopy.skillId
+						savedSlotGem.nameSpec = savedSlotCopy.nameSpec
+						savedSlotGem.level = savedSlotCopy.level
+						savedSlotGem.displayEffect = savedSlotCopy.displayEffect
+					else
+						group.gemList[slotIdx] = nil
+					end
+					if okCalc and type(out) == "table" then
+						local newDPS = extractOutputDPS(out)
+						dpsDelta = newDPS - baseDPS
+						if baseDPS > 0.01 then
+							dpsDeltaPct = (dpsDelta / baseDPS) * 100
+						end
+					end
+				end
+
+				local reqLevel = 1
+				if type(ge.levels) == "table" and type(ge.levels[1]) == "table" and ge.levels[1].levelRequirement then
+					reqLevel = math.max(1, math.floor(safeNum(ge.levels[1].levelRequirement)))
+				elseif gemData.reqLevel then
+					reqLevel = math.max(1, math.floor(safeNum(gemData.reqLevel)))
+				end
+
+				local statText, statTextCn = getSupportStatLines(gemId, gemData, ge)
+				local opt = {
+					id = tostring(gemData.id or gemId),
+					name = name,
+					gemFamily = type(gemData.gemFamily) == "string" and gemData.gemFamily or nil,
+					tier = gemData.Tier ~= nil and math.floor(safeNum(gemData.Tier)) or nil,
+					isLineage = ge.isLineage == true,
+					requiredLevel = reqLevel,
+					color = resolveGemColor(gemData, ge),
+					canSupport = canSupport,
+					dpsDelta = dpsDelta,
+					dpsDeltaPct = dpsDeltaPct,
+					baseDPS = baseDPS,
+					isCurrent = isCurrent,
+					alreadyInGroup = (inGroupById[gemData.id] == true) or (inGroupByName[nameLower] == true),
+					usedElsewhere = (usedElsewhereById[gemData.id] == true) or (usedElsewhereByName[nameLower] == true),
+					statText = arr(statText),
+				}
+				if statTextCn then
+					opt.statTextCn = arr(statTextCn)
+				end
+				options[#options + 1] = opt
+			end
+		end
+	end)
+
+	if switchedGroup then
+		build.mainSocketGroup = origMainGroup
+		group.enabled = origEnabled
+		if build.controls and build.controls.mainSocketGroup then
+			build.controls.mainSocketGroup.selIndex = origMainGroup
+		end
+		build.skillsTab:ProcessSocketGroup(group)
+		recalc()
+	end
+
+	if not okRun then
+		error(runErr)
+	end
+
+	table.sort(options, function(a, b)
+		if a.canSupport ~= b.canSupport then
+			return a.canSupport
+		end
+		local aBucket = a.dpsDeltaPct >= 0.05 and 1 or (a.dpsDeltaPct <= -0.05 and 3 or 2)
+		local bBucket = b.dpsDeltaPct >= 0.05 and 1 or (b.dpsDeltaPct <= -0.05 and 3 or 2)
+		if aBucket ~= bBucket then
+			return aBucket < bBucket
+		end
+		if math.abs(a.dpsDeltaPct - b.dpsDeltaPct) >= 0.05 then
+			return a.dpsDeltaPct > b.dpsDeltaPct
+		end
+		return a.name < b.name
+	end)
+
+	return arr(options)
+end
+
 handlers.add_socket_group = function(params)
 	if not params or type(params.pasteText) ~= "string" or params.pasteText == "" then
 		error("pasteText is required")
@@ -1668,49 +2044,53 @@ end
 handlers.get_gem_catalog = function(params)
 	params = params or {}
 	local query = type(params.query) == "string" and params.query:lower():gsub("^%s+", ""):gsub("%s+$", "") or ""
+	local supportOnly = params.supportOnly == true
 	local limit = math.max(1, math.min(2000, math.floor(tonumber(params.limit) or 100)))
 
 	local entries = {}
 	for gemId, gemData in pairs((data and data.gems) or {}) do
 		if type(gemData) == "table" and gemData.name then
 			local grantedEffect = gemData.grantedEffect
-			local name = tostring(gemData.name)
-			local nameLower = name:lower()
-			local matched = true
-			local isPrefix = false
-			if query ~= "" then
-				local idLower = tostring(gemData.id or gemId):lower()
-				local tagLower = tostring(gemData.tagString or ""):lower()
-				local typeLower = tostring(gemData.gemType or ""):lower()
-				local famLower = tostring(gemData.gemFamily or ""):lower()
-				if nameLower:sub(1, #query) == query then
-					matched = true
-					isPrefix = true
-				elseif nameLower:find(query, 1, true)
-					or idLower:find(query, 1, true)
-					or tagLower:find(query, 1, true)
-					or typeLower:find(query, 1, true)
-					or famLower:find(query, 1, true) then
-					matched = true
-				else
-					matched = false
+			local isSupport = (grantedEffect and grantedEffect.support == true) or false
+			if not supportOnly or isSupport then
+				local name = tostring(gemData.name)
+				local nameLower = name:lower()
+				local matched = true
+				local isPrefix = false
+				if query ~= "" then
+					local idLower = tostring(gemData.id or gemId):lower()
+					local tagLower = tostring(gemData.tagString or ""):lower()
+					local typeLower = tostring(gemData.gemType or ""):lower()
+					local famLower = tostring(gemData.gemFamily or ""):lower()
+					if nameLower:sub(1, #query) == query then
+						matched = true
+						isPrefix = true
+					elseif nameLower:find(query, 1, true)
+						or idLower:find(query, 1, true)
+						or tagLower:find(query, 1, true)
+						or typeLower:find(query, 1, true)
+						or famLower:find(query, 1, true) then
+						matched = true
+					else
+						matched = false
+					end
 				end
-			end
-			if matched then
-				local entry = {
-					id = tostring(gemData.id or gemId),
-					name = name,
-					isSupport = (grantedEffect and grantedEffect.support == true) or false,
-					color = resolveGemColor(gemData, grantedEffect),
-					tags = extractGemTags(gemData, grantedEffect),
-					maxLevel = safeNum(gemData.naturalMaxLevel or 20),
-					_prefix = isPrefix,
-					_nameLower = nameLower,
-				}
-				if grantedEffect and type(grantedEffect.description) == "string" and grantedEffect.description ~= "" then
-					entry.description = stripColorCodes(grantedEffect.description)
+				if matched then
+					local entry = {
+						id = tostring(gemData.id or gemId),
+						name = name,
+						isSupport = isSupport,
+						color = resolveGemColor(gemData, grantedEffect),
+						tags = extractGemTags(gemData, grantedEffect),
+						maxLevel = safeNum(gemData.naturalMaxLevel or 20),
+						_prefix = isPrefix,
+						_nameLower = nameLower,
+					}
+					if grantedEffect and type(grantedEffect.description) == "string" and grantedEffect.description ~= "" then
+						entry.description = stripColorCodes(grantedEffect.description)
+					end
+					entries[#entries + 1] = entry
 				end
-				entries[#entries + 1] = entry
 			end
 		end
 	end

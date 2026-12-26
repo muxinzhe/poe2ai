@@ -530,6 +530,74 @@ export function createBuildsRouter(
       session.pobClient.removeGem({ groupIndex, gemIndex })));
   }));
 
+  router.post('/:id/skills/upsert-gem', asyncHandler(async (req, res) => {
+    if (!session.pobClient.upsertGem) {
+      throw new HttpError(501, 'Gem editing is not supported by the active engine');
+    }
+    const body = (req.body ?? {}) as {
+      groupIndex?: unknown;
+      gemIndex?: unknown;
+      gemName?: unknown;
+      level?: unknown;
+      quality?: unknown;
+    };
+    if (typeof body.groupIndex !== 'number' || !Number.isInteger(body.groupIndex) || body.groupIndex < 1) {
+      throw new HttpError(400, 'groupIndex must be a positive integer');
+    }
+    let gemIndex: number | undefined;
+    if (body.gemIndex !== undefined && body.gemIndex !== null) {
+      if (typeof body.gemIndex !== 'number' || !Number.isInteger(body.gemIndex) || body.gemIndex < 1) {
+        throw new HttpError(400, 'gemIndex must be a positive integer');
+      }
+      gemIndex = body.gemIndex;
+    }
+    if (typeof body.gemName !== 'string' || !body.gemName.trim()) {
+      throw new HttpError(400, 'gemName is required');
+    }
+    const level = typeof body.level === 'number' && Number.isInteger(body.level) && body.level >= 1 ? body.level : undefined;
+    const quality = typeof body.quality === 'number' && Number.isInteger(body.quality) && body.quality >= 0 ? body.quality : undefined;
+    res.json(
+      await session.mutateBuild(singleParam(req.params.id), () =>
+        session.pobClient.upsertGem!({
+          groupIndex: body.groupIndex as number,
+          ...(gemIndex !== undefined ? { gemIndex } : {}),
+          gemName: (body.gemName as string).trim(),
+          ...(level !== undefined ? { level } : {}),
+          ...(quality !== undefined ? { quality } : {}),
+        }),
+      ),
+    );
+  }));
+
+  router.post('/:id/skills/support-options', asyncHandler(async (req, res) => {
+    const id = singleParam(req.params.id);
+    if (!session.pobClient.getSupportOptions) {
+      throw new HttpError(501, 'Support options calculation is not supported by the active engine');
+    }
+    const body = (req.body ?? {}) as { groupIndex?: unknown; gemIndex?: unknown };
+    if (typeof body.groupIndex !== 'number' || !Number.isInteger(body.groupIndex) || body.groupIndex < 1) {
+      throw new HttpError(400, 'groupIndex must be a positive integer');
+    }
+    let gemIndex: number | undefined;
+    if (body.gemIndex !== undefined && body.gemIndex !== null) {
+      if (typeof body.gemIndex !== 'number' || !Number.isInteger(body.gemIndex) || body.gemIndex < 1) {
+        throw new HttpError(400, 'gemIndex must be a positive integer');
+      }
+      gemIndex = body.gemIndex;
+    }
+    const options = await session.withLock(async () => {
+      await session.ensureActiveBuild(id);
+      let raw = await session.pobClient.getSupportOptions!({
+        groupIndex: body.groupIndex as number,
+        ...(gemIndex !== undefined ? { gemIndex } : {}),
+      });
+      if (session.translator) raw = session.translator.enrichSupportOptions(raw);
+      if (session.iconCatalog) raw = session.iconCatalog.enrichSupportOptions(raw);
+      return raw;
+    });
+    res.json({ options });
+  }));
+
   router.post(
     '/:id/skills/add',
     asyncHandler(async (req, res) => {

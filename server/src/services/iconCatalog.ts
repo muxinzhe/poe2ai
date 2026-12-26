@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { BuildState, GemCatalogEntry, ItemInfo } from '../../../shared/types.js';
+import type { BuildState, GemCatalogEntry, ItemInfo, SupportGemOption } from '../../../shared/types.js';
 import { atomicWriteFile } from './storage.js';
 
 interface NdjsonItemEntry {
@@ -289,5 +289,14 @@ export class IconCatalogService {
   enrichGemCatalog(entries: GemCatalogEntry[]): GemCatalogEntry[] {
     this.ensureLoaded();
     return entries;
+  }
+
+  enrichSupportOptions(options: SupportGemOption[]): SupportGemOption[] {
+    this.ensureLoaded();
+    return options.map((opt) => {
+      if (opt.iconUrl) return opt;
+      const iconUrl = this.getGemIcon(opt.name) ?? (opt.gemFamily ? this.getGemIcon(opt.gemFamily) : undefined);
+      return iconUrl ? { ...opt, iconUrl } : opt;
+    });
   }
 }

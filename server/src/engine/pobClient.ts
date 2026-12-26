@@ -10,6 +10,8 @@ import type {
   ItemInfo,
   PassiveTreeData,
   StatDelta,
+  SupportGemOption,
+  UpsertGemRequest,
 } from '../../../shared/types.js';
 import { resolveRepoRoot } from '../paths.js';
 
@@ -82,9 +84,11 @@ export interface IPobClient {
   }): Promise<BuildMutationResult>;
   configureCalculation(params: CalculationSelection): Promise<BuildMutationResult>;
   removeGem(params: GemReference): Promise<BuildMutationResult>;
+  upsertGem?(params: UpsertGemRequest): Promise<BuildMutationResult>;
+  getSupportOptions?(params: { groupIndex: number; gemIndex?: number }): Promise<SupportGemOption[]>;
   addSocketGroup(params: { pasteText: string }): Promise<BuildMutationResult>;
   getTreeData(): Promise<PassiveTreeData>;
-  getGemCatalog(params?: { query?: string; limit?: number }): Promise<GemCatalogEntry[]>;
+  getGemCatalog(params?: { query?: string; limit?: number; supportOnly?: boolean }): Promise<GemCatalogEntry[]>;
 }
 
 export interface PobClientOptions {
@@ -560,6 +564,14 @@ export class PobClient implements IPobClient {
     return this.call('remove_gem', { ...params });
   }
 
+  upsertGem(params: UpsertGemRequest): Promise<BuildMutationResult> {
+    return this.call('upsert_gem', { ...params });
+  }
+
+  getSupportOptions(params: { groupIndex: number; gemIndex?: number }): Promise<SupportGemOption[]> {
+    return this.call('get_support_options', { ...params });
+  }
+
   addSocketGroup(params: { pasteText: string }): Promise<BuildMutationResult> {
     return this.call('add_socket_group', params);
   }
@@ -568,7 +580,7 @@ export class PobClient implements IPobClient {
     return this.call('get_tree_data', {}, Math.max(this.defaultTimeoutMs, 60_000));
   }
 
-  getGemCatalog(params?: { query?: string; limit?: number }): Promise<GemCatalogEntry[]> {
+  getGemCatalog(params?: { query?: string; limit?: number; supportOnly?: boolean }): Promise<GemCatalogEntry[]> {
     return this.call('get_gem_catalog', params ?? {});
   }
 }

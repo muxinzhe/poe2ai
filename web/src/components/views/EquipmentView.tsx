@@ -692,6 +692,7 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
   // Item Pool filter
   const [poolSearch, setPoolSearch] = useState('');
   const [poolCategory, setPoolCategory] = useState<PoolSlotCategory>('all');
+  const [hideEquipped, setHideEquipped] = useState(false);
 
   const preview = pinned ?? hovered;
   const closePreview = useCallback(() => {
@@ -808,10 +809,16 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
     [equippedItems],
   );
 
+  // Base item pool after applying "hide equipped" toggle
+  const basePool = useMemo(() => {
+    if (!hideEquipped) return itemPool;
+    return itemPool.filter((item) => (equippedSlotByItemId.get(item.id)?.length ?? 0) === 0);
+  }, [itemPool, hideEquipped, equippedSlotByItemId]);
+
   // Category counts for Item Pool slot filter
   const poolCategoryCounts = useMemo(() => {
     const counts: Record<PoolSlotCategory, number> = {
-      all: itemPool.length,
+      all: basePool.length,
       weapon: 0,
       helmet: 0,
       body: 0,
@@ -823,17 +830,17 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
       flask_charm: 0,
       jewel: 0,
     };
-    for (const item of itemPool) {
+    for (const item of basePool) {
       const cat = classifyItemCategory(item, equippedSlotByItemId.get(item.id) ?? []);
       if (cat) counts[cat] += 1;
     }
     return counts;
-  }, [itemPool, equippedSlotByItemId]);
+  }, [basePool, equippedSlotByItemId]);
 
-  // Filtered item pool (by slot category + search text)
+  // Filtered item pool (by hideEquipped + slot category + search text)
   const filteredPool = useMemo(() => {
     const q = poolSearch.trim().toLowerCase();
-    return itemPool.filter((item) => {
+    return basePool.filter((item) => {
       if (poolCategory !== 'all') {
         const cat = classifyItemCategory(item, equippedSlotByItemId.get(item.id) ?? []);
         if (cat !== poolCategory) return false;
@@ -853,7 +860,7 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
         item.implicitMods.some((m) => m.toLowerCase().includes(q))
       );
     });
-  }, [itemPool, poolSearch, poolCategory, equippedSlotByItemId]);
+  }, [basePool, poolSearch, poolCategory, equippedSlotByItemId]);
 
   const handleCopyItem = useCallback(async (item: ItemInfo) => {
     const ok = await copyTextToClipboard(buildCopyableItemText(item));
@@ -1285,28 +1292,42 @@ export const EquipmentView: React.FC<EquipmentViewProps> = ({
             <Package className="h-4 w-4 text-poe-gold" />
             <h3 className="text-sm font-semibold text-zinc-100">装备库</h3>
             <span className="rounded border border-poe-border bg-poe-surface px-2 py-0.5 text-[11px] text-zinc-400">
-              {itemPool.length} 件
+              {hideEquipped ? `${basePool.length} / ${itemPool.length} 件` : `${itemPool.length} 件`}
             </span>
           </div>
 
-          <div className="flex items-center gap-2 rounded-lg border border-poe-border bg-poe-bg px-2.5 py-1.5 focus-within:border-poe-gold">
-            <Search className="h-3.5 w-3.5 text-zinc-500" />
-            <input
-              type="text"
-              value={poolSearch}
-              onChange={(e) => setPoolSearch(e.target.value)}
-              placeholder="筛选装备名称/词缀..."
-              className="w-44 bg-transparent text-xs text-zinc-100 placeholder-zinc-600 outline-none sm:w-56"
-            />
-            {poolSearch && (
-              <button
-                type="button"
-                onClick={() => setPoolSearch('')}
-                className="text-zinc-500 hover:text-zinc-300"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setHideEquipped((v) => !v)}
+              aria-pressed={hideEquipped}
+              className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                hideEquipped
+                  ? 'border-poe-gold bg-poe-gold/20 text-poe-gold'
+                  : 'border-poe-border bg-poe-bg text-zinc-400 hover:border-poe-goldDim hover:text-zinc-200'
+              }`}
+            >
+              不显示已装备
+            </button>
+            <div className="flex items-center gap-2 rounded-lg border border-poe-border bg-poe-bg px-2.5 py-1.5 focus-within:border-poe-gold">
+              <Search className="h-3.5 w-3.5 text-zinc-500" />
+              <input
+                type="text"
+                value={poolSearch}
+                onChange={(e) => setPoolSearch(e.target.value)}
+                placeholder="筛选装备名称/词缀..."
+                className="w-44 bg-transparent text-xs text-zinc-100 placeholder-zinc-600 outline-none sm:w-56"
+              />
+              {poolSearch && (
+                <button
+                  type="button"
+                  onClick={() => setPoolSearch('')}
+                  className="text-zinc-500 hover:text-zinc-300"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
           </div>
         </div>
 

@@ -25,6 +25,7 @@ import type {
   PoeAuthStatus,
   StoredBuildDetail,
   StoredBuildMeta,
+  UpsertGemRequest,
 } from '../../shared/types';
 import { api, type HealthResponse } from './api/client';
 import { localizedText } from '../../shared/localization';
@@ -516,6 +517,31 @@ export default function App() {
     [activeBuild, applyBuildDetail, showToast]
   );
 
+  const handleUpsertGem = useCallback(
+    async (params: UpsertGemRequest) => {
+      if (!activeBuild) return;
+      setBusy(true);
+      try {
+        const detail = await api.builds.upsertGem(activeBuild.meta.id, params);
+        applyBuildDetail(detail);
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : '修改寶石失敗');
+        throw err;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [activeBuild, applyBuildDetail, showToast]
+  );
+
+  const handleGetSupportOptions = useCallback(
+    async (groupIndex: number, gemIndex?: number) => {
+      if (!activeBuild) return [];
+      return api.builds.getSupportOptions(activeBuild.meta.id, groupIndex, gemIndex);
+    },
+    [activeBuild]
+  );
+
   const handleAddSocketGroup = useCallback(
     async (pasteText: string) => {
       if (!activeBuild) return;
@@ -644,13 +670,16 @@ export default function App() {
     []
   );
 
-  const handleSearchGemCatalog = useCallback(async (query: string): Promise<GemCatalogEntry[]> => {
-    try {
-      return await api.searchGems(query, 60);
-    } catch {
-      return [];
-    }
-  }, []);
+  const handleSearchGemCatalog = useCallback(
+    async (query: string, opts?: { supportOnly?: boolean; limit?: number }): Promise<GemCatalogEntry[]> => {
+      try {
+        return await api.searchGems(query, opts?.limit ?? 60, { supportOnly: opts?.supportOnly });
+      } catch {
+        return [];
+      }
+    },
+    []
+  );
 
   const classOptions = useMemo(() => {
     if (treeData && treeData.classes.length > 0) {
@@ -987,8 +1016,11 @@ export default function App() {
                 <SkillsView
                   key={activeBuild.meta.id}
                   skillGroups={activeBuild.state.skillGroups}
+                  characterLevel={activeBuild.state.level}
                   busy={busy}
                   onRemoveGem={handleRemoveGem}
+                  onUpsertGem={handleUpsertGem}
+                  onGetSupportOptions={handleGetSupportOptions}
                   onAddSocketGroup={handleAddSocketGroup}
                   onLookupPoe2Db={handleLookupPoe2Db}
                   onSearchGemCatalog={handleSearchGemCatalog}

@@ -25,13 +25,16 @@ it('shows Chinese gem details without appending English prose or duplicate trans
   assert.deepEqual(gemDetails({ ...active, statSections: undefined, statTextCn: ['造成10至20傷害'] }).sections[0].lines, ['造成10至20傷害']);
 });
 
-it('renders removable active/support gems without library checkboxes, main-skill controls or an inspector sidebar', () => {
+it('renders removable active/support gems and 5 editable support slots without library checkboxes, main-skill controls or an inspector sidebar', () => {
   const html = renderToStaticMarkup(React.createElement(SkillsView, {
-    skillGroups: [group], onRemoveGem: () => {}, onAddSocketGroup: () => {}, onLookupPoe2Db: async () => null,
+    skillGroups: [group], onRemoveGem: () => {}, onUpsertGem: () => {}, onAddSocketGroup: () => {}, onLookupPoe2Db: async () => null,
     onSearchGemCatalog: async () => [],
   }));
   assert.match(html, /移除電球/);
   assert.match(html, /移除輔助/);
+  assert.match(html, /修改輔助/);
+  assert.match(html, /添加輔助寶石到槽位 2/);
+  assert.match(html, /添加輔助寶石到槽位 5/);
   assert.doesNotMatch(html, /type="checkbox"|<aside|设为主技能|啟用|启用/);
   assert.equal((html.match(/data-gem-trigger/g) || []).length, 2);
 });

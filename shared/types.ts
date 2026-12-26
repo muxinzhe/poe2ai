@@ -63,6 +63,36 @@ export interface GemReference {
   gemIndex: number;
 }
 
+export interface UpsertGemRequest {
+  groupIndex: number;
+  /** When omitted, appends a new gem to the socket group; when provided, replaces that gem in-place. */
+  gemIndex?: number;
+  gemName: string;
+  level?: number;
+  quality?: number;
+}
+
+export interface SupportGemOption {
+  id: string;
+  name: string;
+  nameCn?: string;
+  gemFamily?: string;
+  tier?: number;
+  isLineage?: boolean;
+  requiredLevel: number;
+  color: 'red' | 'green' | 'blue' | 'white';
+  canSupport: boolean;
+  dpsDelta: number;
+  dpsDeltaPct: number;
+  baseDPS: number;
+  isCurrent: boolean;
+  alreadyInGroup: boolean;
+  usedElsewhere: boolean;
+  statText: string[];
+  statTextCn?: string[];
+  iconUrl?: string;
+}
+
 export interface CalculationSelection {
   output: GemReference;
   enabledSkills: GemReference[];
@@ -367,11 +397,14 @@ export interface PassiveTreeViewProps {
 
 export interface SkillsViewProps {
   skillGroups: SkillGroupInfo[];
+  characterLevel?: number;
   busy?: boolean;
   onRemoveGem: (groupIndex: number, gemIndex: number) => Promise<void> | void;
+  onUpsertGem?: (params: UpsertGemRequest) => Promise<void> | void;
+  onGetSupportOptions?: (groupIndex: number, gemIndex?: number) => Promise<SupportGemOption[]>;
   onAddSocketGroup: (pasteText: string) => Promise<void> | void;
   onLookupPoe2Db: (kind: 'gem', name: string) => Promise<Poe2DbEnrichment | null>;
-  onSearchGemCatalog: (query: string) => Promise<GemCatalogEntry[]>;
+  onSearchGemCatalog: (query: string, opts?: { supportOnly?: boolean; limit?: number }) => Promise<GemCatalogEntry[]>;
 }
 
 export interface EquipmentViewProps {

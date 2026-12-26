@@ -219,6 +219,9 @@ class MockPobClient implements IPobClient {
   async removeGem() {
     return { state: this.currentState, xml: this.currentXml };
   }
+  async upsertGem() {
+    return { state: this.currentState, xml: this.currentXml };
+  }
   async addSocketGroup() {
     return { state: this.currentState, xml: this.currentXml };
   }
@@ -406,6 +409,19 @@ describe('Express API routes', () => {
     assert.equal(itemRes.status, 200);
     assert.equal(itemRes.data.delta.combinedDPS, 500);
     assert.equal(itemRes.data.build.meta.id, b1.data.meta.id);
+
+    const upsertAddRes = await api('POST', `/api/builds/${b1.data.meta.id}/skills/upsert-gem`, {
+      groupIndex: 1,
+      gemName: 'Controlled Destruction',
+    });
+    assert.equal(upsertAddRes.status, 200);
+
+    const upsertReplaceRes = await api('POST', `/api/builds/${b1.data.meta.id}/skills/upsert-gem`, {
+      groupIndex: 1,
+      gemIndex: 2,
+      gemName: 'Arcane Tempo',
+    });
+    assert.equal(upsertReplaceRes.status, 200);
 
     await api('POST', `/api/builds/${b1.data.meta.id}/items/equip`, { itemId: 10 });
     await api('DELETE', `/api/builds/${b1.data.meta.id}/items/10`);

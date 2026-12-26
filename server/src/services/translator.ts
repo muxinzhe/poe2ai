@@ -6,6 +6,7 @@ import type {
   ItemInfo,
   ItemModifierDetail,
   PassiveTreeData,
+  SupportGemOption,
 } from '../../../shared/types.js';
 
 import { cleanGameText, translationKey } from '../../../shared/localization.js';
@@ -595,6 +596,26 @@ export class TranslatorService {
         ...entry,
         ...(nameCn ? { nameCn } : {}),
         ...(tagsCn.length > 0 ? { tagsCn } : {}),
+      };
+    });
+  }
+
+  enrichSupportOptions(options: SupportGemOption[]): SupportGemOption[] {
+    this.ensureLoaded();
+    return options.map((opt) => {
+      const nameCn = this.translateGemName(opt.name);
+      let statTextCn = opt.statTextCn;
+      if (statTextCn && statTextCn.length > 0) {
+        statTextCn = statTextCn.map((line) =>
+          opt.statText.includes(line) ? (this.translateStatLine(line) || line) : line,
+        );
+      } else if (opt.statText.length > 0) {
+        statTextCn = this.enrichModList(opt.statText);
+      }
+      return {
+        ...opt,
+        ...(nameCn ? { nameCn } : {}),
+        ...(statTextCn && statTextCn.length > 0 ? { statTextCn } : {}),
       };
     });
   }

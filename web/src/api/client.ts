@@ -11,6 +11,8 @@ import type {
   PoeCharacterSummary,
   StoredBuildDetail,
   StoredBuildMeta,
+  SupportGemOption,
+  UpsertGemRequest,
 } from '../../../shared/types';
 
 export interface HealthResponse {
@@ -148,8 +150,14 @@ export const api = {
     return request<PassiveTreeData>('/tree');
   },
 
-  searchGems(query = '', limit = 50): Promise<GemCatalogEntry[]> {
-    return request<GemCatalogEntry[]>(`/gems${buildQuery({ q: query, limit })}`);
+  searchGems(
+    query = '',
+    limit = 50,
+    opts?: { supportOnly?: boolean }
+  ): Promise<GemCatalogEntry[]> {
+    return request<GemCatalogEntry[]>(
+      `/gems${buildQuery({ q: query, limit, supportOnly: opts?.supportOnly ? 'true' : undefined })}`
+    );
   },
 
   lookupPoe2Db(kind: Poe2DbKind, name: string): Promise<Poe2DbEnrichment> {
@@ -378,6 +386,27 @@ export const api = {
       return request(`/builds/${encodeURIComponent(id)}/skills/remove-gem`, {
         method: 'POST', body: JSON.stringify(reference),
       });
+    },
+
+    upsertGem(id: string, params: UpsertGemRequest): Promise<StoredBuildDetail> {
+      return request(`/builds/${encodeURIComponent(id)}/skills/upsert-gem`, {
+        method: 'POST', body: JSON.stringify(params),
+      });
+    },
+
+    async getSupportOptions(
+      id: string,
+      groupIndex: number,
+      gemIndex?: number
+    ): Promise<SupportGemOption[]> {
+      const res = await request<{ options: SupportGemOption[] }>(
+        `/builds/${encodeURIComponent(id)}/skills/support-options`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ groupIndex, ...(gemIndex !== undefined ? { gemIndex } : {}) }),
+        }
+      );
+      return res.options;
     },
 
     addSocketGroup(id: string, pasteText: string): Promise<StoredBuildDetail> {
